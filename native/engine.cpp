@@ -4493,6 +4493,9 @@ std::vector<Hit> Engine::trigram_search(const std::vector<std::string>& grams, s
         }
         hits.push_back(hit);
         std::push_heap(hits.begin(), hits.end(), lexical_order);
+        // The heap front is the worst retained hit. Once all k have every
+        // gram, later IDs can only tie their scores and lose the tiebreak.
+        if (hits.size() == k && hits.front().score == 1.0f) break;
     }
     std::sort_heap(hits.begin(), hits.end(), lexical_order);
     return hits;
@@ -4729,12 +4732,23 @@ Update Briefing::look(std::string_view key) {
     std::scoped_lock lock(mutex_);
     auto& s = *engine_.impl_;
     Engine::Impl::Access access(s, Engine::Impl::Access::Mode::lexical);
-    State next = state_;
+    const auto id = s.head(key);
+    const bool current = id && !s.revision(id).by;
     Update update;
+    // A repeat lookup changes no account state once both corrections and
+    // watched questions are caught up. Avoid copying the entire account.
+    update.horizon = s.record_count();
+    if (update.horizon == state_.synced && update.horizon == state_.watched) {
+        if (!current && state_.absent.contains(key)) return update;
+        if (current && state_.told.contains(id)) {
+            update.known.push_back(id);
+            return update;
+        }
+    }
+    State next = state_;
     Pass pass(engine_, next, update);
     pass.watches();
-    const auto id = s.head(key);
-    if (id && !s.revision(id).by) pass.deliver(id);
+    if (current) pass.deliver(id);
     else next.absent.emplace(key);
     pass.finish();
     state_ = std::move(next);

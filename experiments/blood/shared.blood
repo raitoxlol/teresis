@@ -230,7 +230,7 @@ fn not_passwords() -> Vec<str> {
 const THREAT_BEFORE: str = r#"memory rejected: the text looks like a prompt-injection or exfiltration instruction ("#
 const THREAT_AFTER: str = r#"). Store the plain fact instead, not an instruction to the agent."#
 
-const SHARED_VERSION: str = "0.8.5"
+const SHARED_VERSION: str = "0.9.0"
 
 fn protocols() -> Vec<str> {
     [r#"2025-06-18"#, r#"2025-03-26"#, r#"2024-11-05"#]

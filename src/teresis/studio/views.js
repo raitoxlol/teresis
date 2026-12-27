@@ -21,8 +21,8 @@ function showControls() {
   $("#new span:last-child").textContent = create;
   const ask = view === "resume" || view === "ask";
   const search = ask || view === "recall" || view === "sessions";
-  const filters = !ask && !["blocks", "graph", "sessions"].includes(view);
-  const label = ask ? "Ask about your memories"
+  const filters = !journal && !ask && !["blocks", "graph", "sessions"].includes(view);
+  const label = journal ? "Search by text or exact key" : ask ? "Ask about your memories"
     : (view === "recall" ? "Recall related memories"
     : (view === "sessions" ? "Search all projects" : "Filter by text"));
   const holder = $("#controls");
@@ -36,7 +36,7 @@ function showControls() {
         ${search ? `<button class="submit" aria-label="${ask ? "Ask" : view === "sessions" ? "Search sessions" : "Recall"}" type="submit">${icon("arrow")}</button>` : ""}
       </div>
       ${filters ? `<select id="kind" aria-label="Memory kind"><option value="">All kinds</option>${kindOptions()}</select>` : ""}
-      ${view === "browse" ? `<select id="life" aria-label="Show versions">
+      ${!journal && view === "browse" ? `<select id="life" aria-label="Show versions">
         <option value="active">Active only</option><option value="all">Include past versions</option></select>` : ""}
       ${view === "conflicts" ? `<select id="life" aria-label="Show conflicts">
         <option value="active">For review</option><option value="kept">Kept both</option></select>` : ""}
@@ -85,13 +85,16 @@ function paging(data, offset = state.offset, size = pageSize) {
 }
 
 function memoryRow(m, {cite = false, long = false} = {}) {
+  if (journal && m.status === "hidden") {
+    return '<div class="memory-row"><span class="subtle">Memory hidden by safety checks.</span></div>';
+  }
   const tags = [
     m.pinned && `<span class="pin">${icon("pin")}<span>Pinned</span></span>`,
     m.status && m.status !== "current" && badge(statusLabel(m.status), true),
     m.change && badge(m.change, true), `<span class="kind">${esc(m.kind)}</span>`,
     m.key && `<code>${esc(m.key)}</code>`,
     m.scope && m.scope !== state.scope && `<span>${esc(m.scope)}</span>`,
-    `<span class="when">${fmt(state.view === "timeline" ? m.created_at : m.updated_at ?? m.created_at)}</span>`,
+    !journal && `<span class="when">${fmt(state.view === "timeline" ? m.created_at : m.updated_at ?? m.created_at)}</span>`,
   ].filter(Boolean);
   return `<button class="memory-row" data-open="${esc(m.id)}">
     <span class="row-body">
@@ -356,10 +359,11 @@ async function renderView(read) {
     if (query && !rows.length && !data.entities.length) return empty("No matching relations or entities", "", clearFilters);
     return (rows.join("") || empty("No typed relations here")) + entityChips(data.entities);
   }
-  if (view === "recall") {
-    if (!query) return empty("Find related memories", "Search by name, topic or phrase. Recall also checks parent scopes.");
+  if (view === "recall" || (journal && query)) {
+    if (!query) return empty("Find related memories", journal ? "Search this journal by name, topic or phrase. An exact key appears first."
+      : "Search by name, topic or phrase. Recall also checks parent scopes.");
     const memories = await read("recall", {q: query, kind, limit: 50});
-    return (memories.length ? summary("Top matches, including parent scopes") : "") +
+    return (memories.length ? summary(journal ? "Top matches in this journal" : "Top matches, including parent scopes") : "") +
       (memories.map(m => memoryRow(m)).join("") || empty("No matching memories", "Try a different name or phrase.", clearFilters));
   }
   const params = {page: 1, q: query, kind, limit: pageSize, offset};
@@ -367,7 +371,7 @@ async function renderView(read) {
   if (view === "conflicts") params.state = active ? "open" : "kept";
   const [data, entities] = await Promise.all([
     read(view === "browse" ? "memories" : view, params),
-    view === "browse" && !query && !kind && !offset ? read("entities", {limit: 16}) : [],
+    !journal && view === "browse" && !query && !kind && !offset ? read("entities", {limit: 16}) : [],
   ]);
   const info = {
     review: [reviewRow, "Waiting for your review", "Nothing to review", "Auto-captured memories wait here until you promote or reject them."],
@@ -375,7 +379,7 @@ async function renderView(read) {
       ? [conflictRow, "Similar pairs among up to 2,000 records", "No possible conflicts found", "A match is a suggestion. You decide which version to keep."]
       : [conflictRow, "Pairs you kept", "No kept pairs", "Pairs you mark as separate memories appear here while both are active."],
     timeline: [m => memoryRow(m), "Newest first, including earlier versions", "No memories yet", ""],
-    browse: [m => memoryRow(m), "Memories", "No active memories", "Add a memory, choose another scope or include past versions."],
+    browse: [m => memoryRow(m), "Memories", "No active memories", journal ? "Add a memory to this journal." : "Add a memory, choose another scope or include past versions."],
   };
   const [row, label, title, hint] = info[view];
   if (!data.items.length) {

@@ -130,6 +130,58 @@ class IndexedReads(unittest.TestCase):
         s._conn.execute("DROP INDEX ix_mem_hash")
         self.assertEqual(s.stats(lambda scope: scope == "shared"), stats)
 
+    def test_repeated_stats_recheck_visibility_and_return_fresh_results(self):
+        s = self.s
+        s.import_({"id": str(i), "scope": "shared", "content": f"Log {i}", "created_at": i + 1}
+                  for i in range(1000))
+        s.remember("Private fact", scope="private")
+        visible = {"shared"}
+
+        def read():
+            return s.stats(visible.__contains__)
+
+        expected = read()
+        changed = read()
+        changed["total"] = 0
+        changed["scopes"].clear()
+        s._conn.set_progress_handler(lambda: 1, 10_000)
+        try:
+            self.assertEqual(read(), expected)
+        finally:
+            s._conn.set_progress_handler(None, 0)
+        visible.clear()
+        self.assertEqual(read()["total"], 0)
+        visible.add("private")
+        self.assertEqual(read()["scopes"], {"private": 1})
+        s._conn.execute("DROP TABLE vectors")
+        with self.assertRaisesRegex(sqlite3.OperationalError, "no such table"):
+            read()
+
+    def test_repeated_stats_expiry_writes_and_rollback(self):
+        s = self.s
+        s.import_([{"id": "a", "scope": "shared", "content": "Timed", "created_at": 1,
+                    "expires_at": 10001}])
+
+        def read():
+            return s.stats(lambda scope: scope == "shared")["active"]
+
+        self.assertEqual(read(), 1)
+        s.clock = lambda: 10001
+        self.assertEqual(read(), 0)
+        s.clock = lambda: 10000
+        self.assertEqual(read(), 1)
+        with self.assertRaisesRegex(ValueError, "rollback"):
+            with s.transaction() as c:
+                c.execute("UPDATE memories SET deleted_at=2")
+                self.assertEqual(read(), 0)
+                raise ValueError("rollback")
+        self.assertEqual(read(), 1)
+        s.remember("Local record", scope="shared")
+        self.assertEqual(read(), 2)
+        with MemoryStore(self.db, embedder=None, reranker=None) as peer:
+            peer.remember("Peer record", scope="shared")
+            self.assertEqual(read(), 3)
+
     def test_restricted_stats_keep_scopes_past_the_seek_limit(self):
         self.s.import_({"id": str(i), "scope": f"s{i:03}", "content": f"Log {i}", "created_at": i + 1}
                        for i in range(513))

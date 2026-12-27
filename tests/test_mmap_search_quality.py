@@ -65,6 +65,22 @@ class NativeSearchQuality(unittest.TestCase):
         fresh = self.store.add("次のデータベース操作")
         self.assert_best(" データベース ", fresh)
 
+    def test_partial_word_keeps_earliest_visible_full_scores(self):
+        old = self.store.add("deployment", key="plan")
+        self.store.derive("deployment detail", [old])
+        partial = self.store.add("deploy")
+        first = self.store.add("DEPLOYMENT")
+        self.store.checkpoint()
+        self.store.add("cancelled", key="plan")
+        second = self.store.add("redeployment")
+        third = self.store.add("deployments")
+        self.assertFalse(self.store.hybrid("deploym"))
+        for k, expected in ((1, [first]), (2, [first, second]), (5, [first, second, third, partial])):
+            hits = self.store.recall("deploym", k=k)
+            self.assertEqual([h.id for h in hits], expected)
+            for hit in hits:
+                self.assertAlmostEqual(hit.score, 0.8 if hit.id == partial else 1.0)
+
     def test_typos_despite_exact_distractors(self):
         for query, distractor, correct in (
             ("database priamry", "database backup", "primary database"),

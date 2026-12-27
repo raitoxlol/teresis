@@ -1,8 +1,7 @@
 """Local memory inspector: `teresis ui` (stdlib only, binds to 127.0.0.1).
 
-Read-mostly single-page app over the same SQLite file every agent uses: browse scopes,
-search with the real recall engine, open a memory to see its versions and entities, and
-pin / edit / forget without touching sqlite3 by hand.
+The same owner-only interface can inspect a SQLite workspace or one trusted
+native journal. Only load the corresponding storage modules.
 """
 
 from __future__ import annotations
@@ -18,18 +17,18 @@ import os
 import threading
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from urllib.parse import parse_qs, unquote, urlparse
 
-from . import __version__, blocks, checkpoints, clients, decisions, dismissals, predecessors, provenance, restore
-from . import lessons as _lessons
-from . import review as _review
+from . import __version__, lessons as _lessons
 from .diff import word_diff_html
-from .http import _MAX_BODY, _is_loopback, browser_allowed, json_content_type
-from .receipt import receipt
+from .http_guard import _MAX_BODY, _is_loopback, browser_allowed, json_content_type
 from .secrets import redact_secrets
-from .store import AmbiguousKey, Memory, MemoryStore, RevisionConflict
 from .text import error_text
+
+if TYPE_CHECKING:
+    from .journal_memory import JournalMemory
+    from .store import Memory, MemoryStore
 
 _STUDIO = importlib.resources.files(__package__) / "studio"
 _SCRIPT = "\n".join((_STUDIO / name).read_text(encoding="utf-8")
@@ -53,6 +52,8 @@ class _Conflict(Exception):
 
 def _memory_rows(store: MemoryStore, memories: list[Memory]) -> list[dict[str, Any]]:
     """Match receipt statuses with one clock and one support query for the entire page."""
+    from . import blocks, decisions, provenance
+
     now = store._read_time()
     states = decisions.live_states(store, {m.scope for m in memories}, now=now, subjects=[m.id for m in memories])
     rows = []
@@ -94,6 +95,7 @@ def _only_fields(data, *names):
 def _project_read(store, path, qs):
     scope = qs.get("scope")
     if path == "/api/ask":
+        from . import dismissals
         from .answers import ask
 
         _only_fields(qs, "scope", "q", "limit", "budget")
@@ -160,6 +162,8 @@ def _sessions_read(store, qs):
 
 
 def _project_post(store, path, body):
+    from . import restore
+
     project = store.project(body.get("scope"))
     if path == "/api/citations":
         from .citation_input import parse
@@ -200,6 +204,8 @@ def _project_post(store, path, body):
 
 
 def _version_rows(store, mid, window=None):
+    from . import predecessors
+
     if window is not None and not 1 <= window <= 50:
         raise ValueError("window must be between 1 and 50")
     path = store.history(mid, window=window + 1 if window else None) if mid else []
@@ -224,6 +230,8 @@ def _version_rows(store, mid, window=None):
 
 
 def _browse(store, qs, limit, offset, *, timeline=False):
+    from .store import Memory
+
     order = "m.created_at DESC" if timeline else "m.pinned DESC, m.updated_at DESC"
     with store._snapshot() as conn:
         where, params = store._active_sql() if qs.get("active") == "1" else ("m.deleted_at IS NULL", [])
@@ -253,6 +261,8 @@ def _browse(store, qs, limit, offset, *, timeline=False):
 
 
 def _list_items(store, path, qs):
+    from . import dismissals, review as _review
+
     browse = path in ("/api/memories", "/api/timeline")
     limit = max(0, min(int(qs.get("limit", 100 if browse else 500)), 500))
     offset = int(qs.get("offset", 0))
@@ -379,6 +389,8 @@ def _create_memory(store, body):
 
 
 def _update_memory(store, mid, body, *, pin=False):
+    from . import blocks
+
     expected = _string(body.get("expected_revision"), "expected_revision")
     changes: dict[str, Any] = {}
     content = None
@@ -409,10 +421,27 @@ def _update_memory(store, mid, body, *, pin=False):
         raise
 
 
-def make_handler(store: MemoryStore, token: str | None = None, *, demo: bool = False):
+def make_handler(store: MemoryStore | JournalMemory, token: str | None = None, *, demo: bool = False):
+    native = getattr(store, "native_journal", False)
+    if native:
+        from . import ui_agent
+        from .journal_memory import JournalConflict
+
+        conflicts = (JournalConflict,)
+        stale = ()
+    else:
+        from . import blocks, checkpoints, clients, dismissals, provenance, review as _review
+        from .receipt import receipt
+        from .store import AmbiguousKey, RevisionConflict
+
+        conflicts = (_Conflict, AmbiguousKey, blocks.BlockConflict)
+        stale = (RevisionConflict,)
+
     class Handler(BaseHTTPRequestHandler):
         server_version = f"teresis-ui/{__version__}"
         protocol_version = "HTTP/1.1"
+        # Send the journal body promptly even while the client is acknowledging headers.
+        disable_nagle_algorithm = native
 
         def log_message(self, fmt: str, *args: Any) -> None:  # quiet by default
             if os.environ.get("TERESIS_UI_VERBOSE"):
@@ -486,9 +515,15 @@ def make_handler(store: MemoryStore, token: str | None = None, *, demo: bool = F
                 qs = _query(url.query) if path.startswith("/api/") else {}
                 scope = qs.get("scope")
                 if path in ("/", "/index.html"):
-                    self._send(200, _INDEX.encode(), "text/html; charset=utf-8")
+                    html = _INDEX.replace("<body>", '<body data-journal="true">', 1) if native else _INDEX
+                    self._send(200, html.encode(), "text/html; charset=utf-8")
                 elif path.startswith("/studio/") and (asset := path.removeprefix("/studio/")) in _ASSETS:
                     self._send(200, (_STUDIO / asset).read_bytes(), _ASSETS[asset])
+                elif native:
+                    result = ui_agent.read(store, path, qs)
+                    if result is None:
+                        return self._error(404, "not found")
+                    self._json(result)
                 elif path == "/api/stats":
                     self._json({**store.stats(), "review": len(_review.queue(store)), "version": __version__, "demo": demo})
                 elif path in ("/api/resume", "/api/changes", "/api/ask", "/api/goals"):
@@ -606,6 +641,13 @@ def make_handler(store: MemoryStore, token: str | None = None, *, demo: bool = F
             path = url.path
             try:
                 body = self._body(length)
+                if native:
+                    if url.query:
+                        raise ValueError("put the request fields in the JSON body")
+                    result = ui_agent.write(store, path, body)
+                    if result is None:
+                        return self._error(404, "not found")
+                    return self._json(result)
                 if path == "/api/sessions/index":
                     if url.query:
                         raise ValueError("put the request fields in the JSON body")
@@ -692,9 +734,9 @@ def make_handler(store: MemoryStore, token: str | None = None, *, demo: bool = F
                 if path == "/api/memories":
                     return self._json(_create_memory(store, body).to_dict())
                 self._error(404, "not found")
-            except (_Conflict, AmbiguousKey, blocks.BlockConflict) as exc:
+            except conflicts as exc:
                 self._error(409, str(exc))
-            except RevisionConflict:
+            except stale:
                 self._error(409, "memory changed since it was reviewed")
             except PermissionError as exc:
                 self._error(403, error_text(exc))
@@ -726,7 +768,7 @@ def make_handler(store: MemoryStore, token: str | None = None, *, demo: bool = F
     return Handler
 
 
-def serve(store: MemoryStore, *, host: str = "127.0.0.1", port: int = 7878,
+def serve(store: MemoryStore | JournalMemory, *, host: str = "127.0.0.1", port: int = 7878,
           open_browser: bool = True, demo: bool = False) -> None:
     """Serve the inspector until interrupted."""
     token = os.environ.get("TERESIS_UI_TOKEN") or None
@@ -737,8 +779,12 @@ def serve(store: MemoryStore, *, host: str = "127.0.0.1", port: int = 7878,
     print(f"teresis ui on {url}  (db: {store.path})", flush=True)
     if demo:
         print("Practice project. Changes disappear when Studio closes.", flush=True)
-    _review.prepare_index(store)
-    waiting = len(_review.queue(store))
+    waiting = 0
+    if not getattr(store, "native_journal", False):
+        from . import review as _review
+
+        _review.prepare_index(store)
+        waiting = len(_review.queue(store))
     if waiting:
         noun = "memory" if waiting == 1 else "memories"
         print(f"{waiting} {noun} awaiting review — open the Review lane", flush=True)

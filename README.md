@@ -25,7 +25,7 @@ No API key, cloud account or model download is required. Saving a memory never c
 [Quickstart](#quickstart) · [Python](#python) · [Try 0.8](#try-08) · [How it works](#how-it-works) · [Memory Studio](#see-what-your-agents-remember) ·
 [Benchmarks](#benchmarks) · [Guide](docs/guide.md) · [Compare](https://www.raitox.tech/teresis/compare)
 
-**[What’s new in 0.8.5](CHANGELOG.md)** · Hermes checkpoints now save counts and session metadata only unless you [enable dialogue capture](docs/guide.md#upgrading-hermes-checkpoints-to-085).
+**[What’s new in the 0.9.0 candidate](CHANGELOG.md)** · Faster searches across long histories, cited decisions and a [private C++ journal for Hermes and Studio](docs/agent-engine.md#use-one-journal-in-hermes-and-studio). Existing SQLite workspaces stay in place.
 
 ## Quickstart
 
@@ -40,7 +40,7 @@ For an isolated CLI install, use `uv tool install teresis` and make sure the uv 
 See [GitHub releases](https://github.com/raitoxlol/teresis/releases) for release notes.
 Homebrew and the Hermes catalog ship independently.
 
-**Hermes Agent** can recall relevant facts before it replies. On a fresh CLI install, activation copies
+**Hermes Agent** can recall relevant facts before it replies. For private facts without SQLite, follow the [native setup](docs/agent-engine.md#use-one-journal-in-hermes-and-studio). On a fresh CLI install, the SQLite setup below copies
 existing `MEMORY.md` and `USER.md` notes into Teresis and saves subsequent turns locally. The originals
 stay in place. Add `--no-capture-turns` to skip recording conversations in Teresis.
 
@@ -171,7 +171,7 @@ Read [how retrieval works](docs/how-it-works.md) or
 
 ## See what your agents remember
 
-`teresis ui` opens **Teresis Studio** on `127.0.0.1`. Save a checkpoint, copy a project
+`teresis ui` opens **Teresis Studio** on `127.0.0.1`. With a native wheel and no existing workspace, Studio starts a private journal. Use `teresis ui --db project.agent` to choose one. In a SQLite workspace, save a checkpoint, copy a project
 brief with cited previews, [check a saved brief](docs/guide.md#check-a-saved-brief) or
 restore an earlier value as a new version. Use **Review** for
 auto-captured memories and **Conflicts** to compare possible contradictions.

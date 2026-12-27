@@ -214,6 +214,29 @@ class CaptureTests(unittest.TestCase):
         self.assertEqual([m.id for m in other.timeline("a-start", after=1)], ["a-start", "z-end"])
         self.assertNotIn("dialogue reference", other.context(scope, exclude_kinds=(), touch=False))
 
+    def test_repeated_text_replay_bounds_lookup_and_preserves_ambiguity(self):
+        store = self.p._store
+        native = store.native_dialogue
+        with store.transaction() as db:
+            def resolve(msg, *, record=False):
+                return native.source_id(db, "release", "user", "Continue", msg, None, record=record)
+
+            first = resolve({"message_uid": "first"}, record=True)
+            last = resolve({"message_uid": "last", "id": 42}, record=True)
+            self.assertNotEqual(first, last)
+            # Populate the shared text key without capturing thousands of episodes.
+            key, = db.execute("SELECT key FROM hermes_source_keys GROUP BY key HAVING count(*)=2").fetchone()
+            db.executemany("INSERT INTO hermes_source_keys VALUES (?,?)",
+                           ((key, f"{i:016x}") for i in range(4096)))
+            # Abort a full scan, leaving ample room for the indexed lookups.
+            db.set_progress_handler(lambda: 1, 5000)
+            try:
+                self.assertIsNone(resolve({}))
+                self.assertEqual(resolve({"message_uid": "last"}), last)
+                self.assertIsNone(resolve({"message_uid": "first", "id": 42}))
+            finally:
+                db.set_progress_handler(None, 0)
+
     def test_owner_withdrawal_blocks_all_hook_replays(self):
         self.native_messages([("user", DETAIL), ("assistant", REPLY)])
         self.turn(DETAIL, REPLY, messages=self.receipt(FAILURE))

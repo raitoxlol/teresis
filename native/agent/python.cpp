@@ -181,7 +181,22 @@ void bind_agent(py::module_& m) {
         .def("checkpoint", &Store::checkpoint, Release{})
         .def("index", &Store::index, Release{})
         .def("verify", &Store::verify, Release{})
+        .def_static("verify_file", [](const std::string& path) {
+            if (path.find('\0') != std::string::npos) throw std::invalid_argument("invalid journal path");
+            return Store::verify_file(path);
+        }, py::arg("path"), Release{})
         .def("get", &Store::get, Release{})
+        .def("by_id", &Store::by_id, Release{})
+        .def("find_exact", &Store::find_exact, Release{})
+        .def("browse", &Store::browse, Release{})
+        .def("history", &Store::history, Release{})
+        .def("replace", [](Store& store, std::string request, std::string branch, std::string model,
+                           Entry entry, Id expected_id, std::optional<Revision> expected_head,
+                           std::optional<ExactMatch> match) {
+            return store.commit({"write", std::move(request), std::move(branch), {}, std::move(model),
+                                 0, {std::move(entry)}}, expected_id, expected_head, std::move(match)).ids.at(0);
+        }, py::arg("request"), py::arg("branch"), py::arg("model"), py::arg("entry"),
+           py::arg("expected_id"), py::arg("expected_head") = py::none(), py::arg("match") = py::none(), Release{})
         .def("timeline", &Store::timeline, Release{})
         .def("resolve", &Store::resolve, Release{})
         .def("resolve_many", &Store::resolve_many, Release{})
@@ -193,7 +208,8 @@ void bind_agent(py::module_& m) {
         .def("suggest", &Store::suggest, Release{})
         .def("passages", &Store::passages, py::arg("branch"), py::arg("query"), py::arg("k"),
              py::arg("budget"), py::arg("at"), py::arg("prefer_complete") = false, Release{})
-        .def("search", &Store::search, Release{})
+        .def("search", &Store::search, py::arg("branch"), py::arg("text"), py::arg("vector"), py::arg("k"),
+             py::arg("at"), py::arg("expanded"), py::arg("model"), py::arg("prefer_key") = false, Release{})
         .def("recall", &Store::recall, py::arg("branch"), py::arg("text"), py::arg("vector"), py::arg("k"),
              py::arg("as_of") = 0, py::arg("model") = "", py::arg("reader") = nullptr, py::arg("threads") = 0,
              Release{});

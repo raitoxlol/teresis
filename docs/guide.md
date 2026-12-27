@@ -429,7 +429,7 @@ render-time gate, because merging is itself the trust decision.
 
 ## Hermes Agent
 
-Install and select Teresis for one existing Hermes profile:
+For private facts, you can [use the same native journal in Hermes and Studio](agent-engine.md#use-one-journal-in-hermes-and-studio). The following setup uses SQLite and supports dialogue capture, shared scopes and review.
 
 ```bash
 teresis hermes install --activate --profile default

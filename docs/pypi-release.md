@@ -18,9 +18,29 @@ Install the latest version with `pip install teresis` or see the [0.8.5 release]
 
    Click **Add**. The first upload creates the project and converts the pending publisher into a regular one. If you already own the project, add the same GitHub publisher under [Teresis → Publishing](https://pypi.org/manage/project/teresis/settings/publishing/) instead. No PyPI API token or GitHub secret is needed.
 
+## Prepare and rehearse a candidate
+
+Update `pyproject.toml`, `src/teresis/__init__.py`, `src/teresis/plugin.yaml` and both version fields in `server.json`. Regenerate the C++ and Blood sources from the same Python version string using Python 3.14 with Unicode 16.
+
+```bash
+python3.14 scripts/build_agent_guard.py
+python3.14 experiments/blood/build_shared.py
+PYTHONPATH=src:tests python3.14 -m unittest test_zipapp.PackageFilesTest test_agent_program.SharedSource
+```
+
+Include both generated files in the candidate PR. The Blood version identifies the source build. Its experimental release and downloads are separate from the stable tag.
+
+For a rehearsal, use **Run workflow** on the candidate branch in [Publish to PyPI](https://github.com/raitoxlol/teresis/actions/workflows/publish-pypi.yml) and [Build the agent program](https://github.com/raitoxlol/teresis/actions/workflows/agent-program.yml). Verify both runs used the intended commit. Manual runs build artifacts without uploading to PyPI or creating a GitHub release.
+
 ## Release checklist
 
-1. Update the versions in `pyproject.toml`, `src/teresis/__init__.py`, `src/teresis/plugin.yaml`, and both version fields in `server.json` before tagging. After merging the PR, make sure CI is green on the commit you intend to release, then push a new version tag from that commit.
+For 0.9.0, run these checks on the candidate before tagging.
+
+- Install the native wheel and exercise the [private profile copy](agent-engine.md#copy-an-existing-private-profile) in a disposable Hermes home. Compare the dry run, copied facts and retained versions. Verify the original settings and SQLite data are unchanged.
+- With `HERMES_NATIVE_SOURCE` pointing to the pinned Hermes checkout, run `PYTHONPATH=tests python -m unittest test_hermes_studio_native test_hermes_agent test_ui_agent test_journal_memory test_hermes_migrate`. Check that the real manager test ran. It exercises a restart, a Studio edit and a stale save.
+- Check a pure Python install with an existing SQLite profile. Verify the native wheels on Linux and Apple Silicon, standalone C++ and optional Blood journal compatibility, and the release workflows above. Keep the stable tag unchanged until these pass.
+
+1. Finalize the changelog date and release link, merge the PR and verify that CI passed on the intended commit. When ready to publish, push a new version tag from that commit.
 
    ```bash
    git switch main

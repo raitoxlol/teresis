@@ -75,18 +75,18 @@ fn image_hash(s: [u8], seed: u64) -> u64 {
 }
 
 // Large parts are summed in 1 MiB chunks, and then the list of sums.
-fn image_sum(s: [u8]) -> u64 {
+fn image_sum(s: [u8]) -> u64 needs { Clib } {
     let sums = std.bytes.Bytes.new()
     let at = 0u64
     while at < s.len() {
         let to = std.num.min(at + 1048576, s.len())
-        sums.push_u32_le(std.hash.crc32c(s[at..to]))
+        sums.push_u32_le(chunk_crc(s[at..to]))
         at = to
     }
     crc(sums.view_of())
 }
 
-fn sound(s: [u8], image: Image, p: u64) -> bool { image_sum(s[image.parts[p].start..image.parts[p].end]) == image.sums[p] }
+fn sound(s: [u8], image: Image, p: u64) -> bool needs { Clib } { image_sum(s[image.parts[p].start..image.parts[p].end]) == image.sums[p] }
 
 fn row_count(image: Image, p: u64, size: u64) -> u64 { (image.parts[p].end - image.parts[p].start) / size }
 
@@ -165,7 +165,7 @@ fn covers(s: [u8], image: Image, header: [u8], journal: [u8]) -> bool fails { Re
 }
 
 // The header's own checks, as Image::open, leaving the parts in image.
-fn accepted(s: [u8], mut image: Image, journal: [u8]) -> bool fails { Refusal } {
+fn accepted(s: [u8], mut image: Image, journal: [u8]) -> bool needs { Clib } fails { Refusal } {
     let size = s.len()
     if size < 4096 { return false }
     let header = s[0..HEADER_BYTES].to_vec()
@@ -199,7 +199,7 @@ fn accepted(s: [u8], mut image: Image, journal: [u8]) -> bool fails { Refusal } 
 }
 
 // The image beside a journal whose committed bytes are given, if it is usable.
-fn open_image(journal_path: [u8], journal: [u8]) -> Option<Mapped> needs { std.os.FdAtSys, std.os.Libc, std.mem.Arena } {
+fn open_image(journal_path: [u8], journal: [u8]) -> Option<Mapped> needs { Clib, std.os.FdAtSys, std.os.Libc, std.mem.Arena } {
     let path = journal_path.to_vec()
     for c in bytes("-index") { path.push(c) }
     try {
@@ -236,7 +236,7 @@ fn unmap(move map: std.ReadMap) needs { std.os.Libc } {
 
 // Every place the accessors below follow is inside its part, so that they need
 // no checks of their own. A part summed by the first scan is summed here.
-fn indexed(s: [u8], image: Image) -> bool fails { Refusal } {
+fn indexed(s: [u8], image: Image) -> bool needs { Clib } fails { Refusal } {
     for p in BLOCKS..PARTS {
         if !sound(s, image, p) { return false }
     }
@@ -287,7 +287,7 @@ fn indexed(s: [u8], image: Image) -> bool fails { Refusal } {
 
 // The mapped image, when its index can be used for this journal. It is
 // written by rename and never in place, so what was checked stays checked.
-fn image_index(journal_path: [u8], journal: [u8]) -> Option<Mapped> needs { std.os.FdAtSys, std.os.Libc, std.mem.Arena } {
+fn image_index(journal_path: [u8], journal: [u8]) -> Option<Mapped> needs { Clib, std.os.FdAtSys, std.os.Libc, std.mem.Arena } {
     match move open_image(journal_path, journal) {
         .None => return .None,
         .Some(mapped) => {
@@ -384,4 +384,25 @@ fn spellings_of(corpus: Corpus, stem: [u8]) -> Vec<u64> {
         for term in corpus.spelled[at] { out.push(term) }
     }
     out
+}
+
+// Keep the hardware dispatch out of frame parsing and short inputs.
+fn chunk_crc(data: [u8]) -> u32 needs { Clib } {
+    if data.len() < 256 { return std.hash.crc32c(data) }
+    if std.os.target() is .Linux {
+        let sum = Clib.image_crc(data)
+        if sum <= 4294967295 { return sum.to_u32() }
+    }
+    std.hash.crc32c(data)
+}
+
+test "index chunks match CRC32C for unaligned input and every tail" {
+    let bytes: Vec<u8> = []
+    for i in 0..4105u64 { bytes.push((i % 251).to_u8()) }
+    for n in [0u64, 1, 255, 256, 1048, 4096] {
+        for tail in 0..8u64 {
+            let piece = bytes.view_of()[1..1 + n + tail]
+            provide { Clib } { assert chunk_crc(piece) == std.hash.crc32c(piece) }
+        }
+    }
 }

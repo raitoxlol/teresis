@@ -1,6 +1,6 @@
 """teresis: local, zero-dependency long-term memory for agents."""
 
-__version__ = "0.8.5"
+__version__ = "0.9.0"
 
 from typing import TYPE_CHECKING
 

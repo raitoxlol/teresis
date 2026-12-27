@@ -44,6 +44,9 @@ inline Role speaker(Text question) {
     auto word = [](char c) {
         return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_';
     };
+    // A question can reference both sides of the conversation. Keep the
+    // ordinary reply order when the pronouns disagree about whose turn to find.
+    Role target = Role::unspecified;
     std::string token;
     for (std::size_t i = 0; i < question.size();) {
         if (!word(question[i])) { ++i; continue; }
@@ -52,11 +55,15 @@ inline Role speaker(Text question) {
             auto c = question[i++];
             token += (c >= 'A' && c <= 'Z') ? char(c - 'A' + 'a') : c;
         }
-        if (token == "you" || token == "your" || token == "yours") return Role::assistant;
-        if (token == "i" || token == "me" || token == "my" || token == "mine" || token == "we" ||
-            token == "our" || token == "ours" || token == "us") return Role::user;
+        Role role;
+        if (token == "you" || token == "your" || token == "yours") role = Role::assistant;
+        else if (token == "i" || token == "me" || token == "my" || token == "mine" || token == "we" ||
+                 token == "our" || token == "ours" || token == "us") role = Role::user;
+        else continue;
+        if (target != Role::unspecified && target != role) return Role::unspecified;
+        target = role;
     }
-    return Role::unspecified;
+    return target;
 }
 
 inline std::string neighbor_key(Text key, Role role) {

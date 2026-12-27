@@ -9,6 +9,20 @@ from html import escape
 
 def _changes(old: str, new: str) -> Iterator[tuple[str, list[str]]]:
     before, after = old.split(), new.split()
+    # With no popular-word filtering, a shared prefix covering the
+    # shorter side is a longest match and wins every tie. The same holds
+    # when only the last word differs on equal-length sides.
+    size = min(len(before), len(after))
+    if size and len(after) < 200:
+        if len(before) == len(after) and before[-1] != after[-1]:
+            size -= 1
+        if size and before[:size] == after[:size]:
+            yield "", after[:size]
+            if len(before) > size:
+                yield "del", before[size:]
+            if len(after) > size:
+                yield "ins", after[size:]
+            return
     for tag, i, end_i, j, end_j in SequenceMatcher(None, before, after).get_opcodes():
         if tag in ("delete", "replace"):
             yield "del", before[i:end_i]

@@ -415,6 +415,7 @@ void serve(Server& server) {
 constexpr auto help =
     "usage: teresis-agent --db PROJECT.agent --session NAME [--branch NAME] [--models [DIR]] [--fast]\n"
     "       teresis-agent compact --db PROJECT.agent --keep-revisions N\n"
+    "       teresis-agent verify --db PROJECT.agent\n"
     "\n"
     "Agent memory over MCP stdio, in one program.\n"
     "\n"
@@ -424,6 +425,7 @@ constexpr auto help =
     "                      (default: ~/.cache/teresis/agent-models)\n"
     "  --fast              with --models: use the smaller, faster reader\n"
     "  --keep-revisions N  expire older history and keep this many recent revisions\n"
+    "  verify              check the full journal without writing or repairing it\n"
     "  --version, --help\n";
 
 std::string default_models() {
@@ -438,16 +440,17 @@ int run(int argc, char** argv) {
     std::map<std::string, std::string, std::less<>> options;
     std::vector<std::string> args(argv + 1, argv + argc);
     const bool compact = !args.empty() && args[0] == "compact";
-    if (compact) args.erase(args.begin());
+    const bool verify = !args.empty() && args[0] == "verify";
+    if (compact || verify) args.erase(args.begin());
+    std::vector<std::string_view> allowed{"--db"};
+    if (compact) allowed.push_back("--keep-revisions");
+    else if (!verify) allowed.insert(allowed.end(), {"--session", "--branch", "--models", "--fast"});
     for (std::size_t i = 0; i < args.size(); ++i) {
         const auto equals = args[i].find('=');
         const auto name = args[i].substr(0, equals);
         if (name == "--help" || name == "-h") { std::fputs(help, stdout); return 0; }
         if (name == "--version") { std::printf("teresis-agent %s\n", std::string(shared::version).c_str()); return 0; }
         const bool flag = name == "--fast", optional = name == "--models";
-        const std::vector<std::string_view> allowed = compact
-            ? std::vector<std::string_view>{"--db", "--keep-revisions"}
-            : std::vector<std::string_view>{"--db", "--session", "--branch", "--models", "--fast"};
         if (std::find(allowed.begin(), allowed.end(), name) == allowed.end()) throw Usage("unknown option " + name);
         if (options.contains(name)) throw Usage(name + " was given twice");
         const bool follows = i + 1 < args.size() && !args[i + 1].starts_with("--");
@@ -464,6 +467,10 @@ int run(int argc, char** argv) {
     };
     const auto& db = need("--db");
     if (!db.ends_with(".agent")) throw std::invalid_argument("use a separate .agent journal");
+    if (verify) {
+        send(dump({{"verified", true}, {"revision", Store::verify_file(db)}}, true));
+        return 0;
+    }
     const auto path = std::filesystem::absolute(db).lexically_normal().string();
     if (compact) {
         Json keep;

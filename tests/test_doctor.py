@@ -4,6 +4,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from importlib.util import find_spec
 from pathlib import Path
 from unittest.mock import patch
 
@@ -274,6 +275,126 @@ class DoctorTests(unittest.TestCase):
             self.assertEqual(ids, {"claude-code", "cursor", "codex", "hermes"})
 
 
+class JournalDoctorTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name).resolve()
+        self.journal = self.home / "data/teresis/memory.agent"
+        self.sqlite = self.journal.with_suffix(".db")
+        env = patch.dict(os.environ, XDG_DATA_HOME=str(self.home / "data"), TERESIS_DB="")
+        env.start()
+        self.addCleanup(env.stop)
+
+    def check_journal(self, db=None, **options):
+        with patch("sqlite3.connect", side_effect=AssertionError("unexpected SQLite open")), \
+                patch("teresis.doctor.clients", side_effect=AssertionError("unrelated launcher check")), \
+                patch("teresis.doctor._check_embedder", side_effect=AssertionError("unexpected network probe")):
+            result = run_doctor(db, home=self.home, **options)
+        self.assertEqual(result["provenance"], {})
+        checks = {c["name"]: c for c in result["checks"]}
+        self.assertLessEqual(checks.keys(), {"python", "store", "live_proof", "embedder"})
+        return result, checks
+
+    def test_fresh_and_explicit_sqlite_keep_legacy_checks(self):
+        with patch("teresis.doctor.shutil.which", return_value=None):
+            self.assertTrue(run_doctor(home=self.home)["ok"])
+            self.assertTrue(self.sqlite.exists())
+            self.assertFalse(self.journal.exists())
+            self.journal.touch(mode=0o600)
+            with patch.dict(os.environ, TERESIS_DB=str(self.journal)):
+                result = run_doctor(self.sqlite, home=self.home, proof=True)
+            self.assertTrue(result["ok"], result)
+            self.assertIn("live_proof", {c["name"] for c in result["checks"]})
+            with patch.dict(os.environ, TERESIS_DB=str(self.sqlite)):
+                self.assertTrue(run_doctor(home=self.home)["ok"])
+
+    def test_ambiguous_workspace_preserves_both_files(self):
+        self.journal.parent.mkdir(parents=True)
+        self.journal.write_bytes(b"native marker")
+        self.sqlite.write_bytes(b"legacy marker")
+        result, checks = self.check_journal()
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["failed"], 1)
+        self.assertIn("both stores", checks["store"]["detail"])
+        self.assertIn("--db", checks["store"]["detail"])
+        self.assertEqual(self.sqlite.read_bytes(), b"legacy marker")
+        self.assertEqual(self.journal.read_bytes(), b"native marker")
+
+    def test_cli_preserves_json_contract_and_fails_on_missing_journal(self):
+        from contextlib import redirect_stdout
+        from io import StringIO
+        from teresis.__main__ import main
+
+        out = StringIO()
+        with redirect_stdout(out):
+            status = main(["doctor", "--db", str(self.journal), "--home", str(self.home), "--json"])
+        self.assertEqual(status, 1)
+        report = json.loads(out.getvalue())
+        self.assertEqual(set(report), {"db", "checks", "version", "provenance", "failed", "ok"})
+        self.assertEqual(report["db"], str(self.journal))
+        self.assertFalse(self.journal.parent.exists())
+
+    def test_missing_or_unavailable_journal_never_creates_a_store(self):
+        from teresis.doctor import live_proof
+
+        result, checks = self.check_journal(self.journal)
+        self.assertFalse(result["ok"])
+        self.assertIn("does not exist", checks["store"]["detail"])
+        self.assertFalse(self.journal.parent.exists())
+        self.journal.parent.mkdir(parents=True)
+        self.journal.touch(mode=0o600)
+        with self.assertRaisesRegex(ValueError, "SQLite"):
+            live_proof()
+        with patch.dict(sys.modules, {"teresis._mmap_native": None}):
+            result, checks = self.check_journal()
+        self.assertFalse(result["ok"])
+        self.assertIn("native support unavailable", checks["store"]["detail"])
+        self.assertFalse(self.sqlite.exists())
+
+    @unittest.skipUnless(find_spec("teresis._mmap_native"), "native extension required")
+    def test_doctor_keeps_studio_on_its_only_journal(self):
+        from teresis.journal_memory import JournalMemory
+        from teresis.storage_paths import studio_journal
+
+        with JournalMemory(self.journal) as store:
+            store.remember("Private amber lantern")
+        self.journal.chmod(0o400)
+        original = self.journal.read_bytes()
+        self.assertEqual(studio_journal(None), self.journal)
+        result, checks = self.check_journal()
+        self.assertTrue(result["ok"], checks)
+        self.assertEqual(result["db"], str(self.journal))
+        self.assertIn("verified through revision 1", checks["store"]["detail"])
+        self.assertNotIn("Private amber lantern", json.dumps(result))
+        self.assertEqual(studio_journal(None), self.journal)
+        self.assertEqual(self.journal.read_bytes(), original)
+        self.assertEqual(list(self.journal.parent.iterdir()), [self.journal])
+
+    @unittest.skipUnless(find_spec("teresis._mmap_native"), "native extension required")
+    def test_explicit_and_env_journal_do_not_probe_or_repair(self):
+        from teresis.journal_memory import JournalMemory
+
+        path = self.home / "project.agent"
+        with JournalMemory(path) as store:
+            store.remember("Private amber lantern")
+        original = path.read_bytes()
+        with patch.dict(os.environ, TERESIS_DB=str(path)):
+            result, checks = self.check_journal(proof=True, embed=True)
+        self.assertEqual(result["db"], str(path))
+        self.assertTrue(checks["store"]["ok"])
+        self.assertFalse(checks["live_proof"]["ok"])
+        self.assertFalse(checks["embedder"]["ok"])
+        self.assertEqual(result["failed"], 2)
+        self.assertEqual(path.read_bytes(), original)
+        path.write_bytes(original[:-1])
+        result, checks = self.check_journal(path)
+        self.assertFalse(result["ok"])
+        self.assertIn("verification failed", checks["store"]["detail"])
+        self.assertEqual(path.read_bytes(), original[:-1])
+        self.assertFalse(self.sqlite.exists())
+
+
 class HermesDoctorTests(unittest.TestCase):
     """Doctor reads each Hermes profile: provider, plugin version, db_path and the database."""
 
@@ -316,6 +437,78 @@ class HermesDoctorTests(unittest.TestCase):
         self.assertTrue(max_check["ok"], max_check["detail"])
         self.assertIn("turn capture on", max_check["detail"])
         self.assertIn(f"{db} (1 memories)", max_check["detail"])
+
+    def _journal_check(self, home):
+        from teresis.doctor import _check_hermes_profile
+
+        with patch("sqlite3.connect", side_effect=AssertionError("unexpected SQLite open")):
+            check, selected = _check_hermes_profile(home.name, home)
+        self.assertTrue(selected)
+        return check
+
+    @unittest.skipUnless(find_spec("teresis._mmap_native"), "native extension required")
+    def test_explicit_journal_is_verified_read_only_and_reports_incomplete_writes(self):
+        from teresis.journal_memory import JournalMemory
+
+        home = self._profile("max")
+        with (home / "config.yaml").open("a") as config:
+            config.write("plugins:\n  teresis:\n    db_path: '$HERMES_HOME/teresis/migrated.agent'\n")
+        path = home / "teresis" / "migrated.agent"
+        with JournalMemory(path) as store:
+            store.remember("The lantern is amber.")
+        path.with_name("memory.db").touch()  # A migration retains the original.
+        original = path.read_bytes()
+        path.chmod(0o400)
+        check = self._journal_check(home)
+        self.assertTrue(check.ok, check.detail)
+        self.assertIn(f"native journal {path.resolve()}", check.detail)
+        self.assertIn("verified through revision 1", check.detail)
+        self.assertEqual(path.read_bytes(), original)
+        path.chmod(0o600)
+        path.write_bytes(original[:-1])
+        check = self._journal_check(home)
+        self.assertFalse(check.ok)
+        self.assertIn("verification failed", check.detail)
+        self.assertEqual(path.read_bytes(), original[:-1])
+
+    @unittest.skipUnless(find_spec("teresis._mmap_native"), "native extension required")
+    def test_implicit_journal_is_not_created_and_ambiguous_stores_require_selection(self):
+        from teresis.journal_memory import JournalMemory
+
+        home = self._profile("max")
+        journal = home / "teresis" / "memory.agent"
+        with patch.dict(os.environ, TERESIS_DB="", XDG_DATA_HOME=str(self.home / "xdg")):
+            check = self._journal_check(home)
+        self.assertTrue(check.ok, check.detail)
+        self.assertIn("will be created on first use", check.detail)
+        self.assertIn(str(journal.resolve()), check.detail)
+        self.assertFalse(journal.parent.exists())
+        (home / ".env").write_text(f"TERESIS_DB={self.home / 'legacy.db'}\n")
+        self.assertIn("memory.db", self._journal_check(home).detail)
+        with JournalMemory(journal) as store:
+            store.remember("The lantern is amber.")
+        self.assertIn("verified through revision", self._journal_check(home).detail)
+        journal.with_suffix(".db").touch()
+        check = self._journal_check(home)
+        self.assertFalse(check.ok)
+        self.assertIn("set plugins.teresis.db_path explicitly", check.detail)
+
+    def test_existing_journal_without_native_support_never_falls_back_to_sqlite(self):
+        home = self._profile("max")
+        path = home / "teresis" / "memory.agent"
+        path.parent.mkdir(mode=0o700)
+        path.touch(mode=0o600)
+        with patch.dict(sys.modules, {"teresis._mmap_native": None}):
+            check = self._journal_check(home)
+        self.assertFalse(check.ok)
+        self.assertIn("native support unavailable", check.detail)
+        self.assertFalse(path.with_suffix(".db").exists())
+
+    def test_journal_with_unsupported_turn_capture_is_not_reported_healthy(self):
+        home = self._profile("max", db=Path("$HERMES_HOME/teresis/memory.agent"))
+        check = self._journal_check(home)
+        self.assertFalse(check.ok)
+        self.assertIn("plugins.teresis.capture_turns", check.detail)
 
     def test_stale_plugin_copy_fails_with_the_upgrade_command(self):
         home = self._profile("max", db=self.home / "max.db")

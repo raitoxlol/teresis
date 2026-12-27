@@ -1,7 +1,7 @@
 # Complete MCP sessions on Linux
 
 Measured December 26, 2026. C++ and the reference Blood agent come from
-`c4e0c0eb`. The candidate is the experimental Blood code in this directory.
+`c4e0c0eb`. The candidate in the original tables is Blood at `02d6d3e0`.
 The default engine remains C++.
 
 At 100,000 keys the candidate took **123 ms** to open a checkpointed journal,
@@ -251,3 +251,51 @@ For the two follow-up runs, use `--sizes 1000 --cases chat-tail --rounds 120`
 and `--sizes 100000 --cases chat-loop --turns 120 --rounds 60`.
 Percentages compare medians. Individual phase medians need not add up to
 the median total.
+
+## v0.9.0 candidate · reopening a saved index
+
+On Linux x86-64 with SSE4.2, Blood now checks large index chunks with the
+CPU's CRC32C instruction. Other CPUs and chunks under 256 bytes keep the
+standard Blood checksum. Every chunk still gets checked. The on-disk format
+and rules for rejecting a damaged image are unchanged.
+
+At 100,000 keys, **startup with a threaded history took 15% less time**
+than the preceding Blood build. C++ still opened these stores faster.
+Each number is the median time in milliseconds from launch through the
+MCP tool list. Each session used an existing index.
+
+| Store | C++ | Earlier Blood | New Blood | New Blood faster than earlier |
+|---|---:|---:|---:|---:|
+| Station | 8.90 | 44.13 | 40.98 | 16/24 |
+| Threaded | 7.28 | 48.69 | 41.21 | 19/24 |
+| Compacted | 5.79 | 41.68 | 36.92 | 16/24 |
+
+An earlier run of the same optimization, before splitting the platform
+and size checks into separate conditions, timed complete 14-call sessions.
+All three programs produced identical replies, journal bytes and index
+bytes. With writes included, results varied more. Catch-up was slower by
+3.1 ms at the median and split the rounds evenly.
+
+| Store | C++ | Earlier Blood | New Blood | New Blood faster than earlier |
+|---|---:|---:|---:|---:|
+| Station | 28.33 | 64.34 | 63.65 | 5/12 |
+| Threaded | 39.59 | 83.56 | 71.13 | 10/12 |
+| Compacted | 42.42 | 93.91 | 75.43 | 10/12 |
+| Threaded with seven later commits | 42.46 | 79.10 | 82.20 | 6/12 |
+
+### Repeating the index comparison
+
+Use the release flags above and Blood 0.0.19 with a generic CPU target.
+Use the same version strings on both Blood builds and C++, using the
+v0.9.0 sources before the checksum change as the reference. On Linux
+x86-64 in Boat, pin the harness to CPU 2. Use a disk-backed scratch
+directory. The one-minute load average was 2.58 before the full sessions
+and 3.77 before the separate startup run on a four-CPU machine.
+
+Run `compare_teresis_sessions --sizes 100000 --cases reopen chat-reopen compact-reopen chat-tail --rounds 12`.
+For startup alone, reuse the station, chat and compact fixtures generated
+by `bench_sessions.seed`. Start a fresh process with `--session planner`,
+send initialize, initialized and tools/list together, then stop the clock
+after reading both replies. Check that all replies match and each process
+exits successfully. Warm each program once and cycle through the six launch
+orders four times. Leave the OS page cache warm.

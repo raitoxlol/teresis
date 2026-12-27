@@ -6,7 +6,7 @@ acknowledged corrections and guarded publication, see [Agent memory](agent-engin
 The opt-in C++20 mmap v1 engine runs on Linux and Apple Silicon. It stores
 text, vectors and graph edges in one `.teresis` file, without a background
 worker, model or network access. SQLite remains the default for
-`teresis.MemoryStore`, normal CLI commands, Studio, MCP and Hermes. Native
+`teresis.MemoryStore`, normal CLI commands and the general MCP server. Native
 installs can accelerate ASCII typo matching on scoped SQLite reads. The
 same visibility rules, ranking and database format apply.
 
@@ -26,8 +26,9 @@ teresis mmap serve --db demo.teresis
 The last command starts the native MCP server on standard input and output.
 This trial uses Python for the CLI and MCP transport and C++ for storage.
 Importing from SQLite requires SQLite on the source machine. The native
-file can then be used independently. The general CLI, Hermes provider and
-Studio still need SQLite. Keep using those for client grants, expiration,
+file can then be used independently. Hermes and Studio support a separate
+[native agent journal](agent-engine.md#use-one-journal-in-hermes-and-studio).
+Keep using SQLite for client grants, expiration,
 hard deletion and sync. For unkeyed facts, `mmap remember --infer` can
 recognize some corrections from text. Use a stable key when possible.
 Inferred corrections can miss a change or retire the wrong fact.
@@ -374,7 +375,7 @@ See the [coding-agent example](../examples/native_resume.py) and
 `EpisodicStore` is experimental and available only through Python. It opts
 into a separate file format. Start with a new file;
 `MmapStore` still reads and writes the existing format and neither API opens
-the other's files. `MemoryStore`, CLI, MCP and Hermes still use SQLite.
+the other's files. `MemoryStore`, the regular CLI and the general MCP server still use SQLite.
 
 ```python
 from teresis.mmap_store import EpisodicStore, Evidence, Relation

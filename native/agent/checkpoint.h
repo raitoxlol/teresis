@@ -34,7 +34,7 @@ inline VectorView unpack_view(Decoder& in) {
 }
 
 template<class Read>
-inline std::string segment(const Index& index, Id after, Id through, Read vector) {
+inline std::string segment(const Index& index, Id after, Id through, Read vector, Id offset = 0) {
     Encoder out;
     out.bytes = packed_magic;
     out.small(after);
@@ -46,6 +46,7 @@ inline std::string segment(const Index& index, Id after, Id through, Read vector
     index.each([&](const std::string& word, const Index::Term& term) {
         bool open = false;
         Index::all(term, [&](Id id, Id tf) {
+            id += offset;
             if (id <= after || id > through) return;
             if (!open) out.text(word);
             open = true;

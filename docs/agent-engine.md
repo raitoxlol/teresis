@@ -6,6 +6,159 @@ Linux and Apple Silicon using the native wheel. For a source build set
 `TERESIS_BUILD_MMAP=1`. Normal Teresis commands still use SQLite. Existing
 SQLite and `.teresis` files stay separate. There is no automatic migration.
 
+## Move a project to the standalone agent
+
+Use the native Teresis wheel on Linux or Apple Silicon for the one-time
+transfer. Afterward the standalone C++ program needs neither Python nor
+SQLite. The optional [Blood program](../experiments/blood/README.md) can
+use the same journal. A new project can simply start with an empty journal.
+
+Run this as the database owner in a private directory. Pick one exact
+scope whose facts can all be shared with the same people. Pause writers
+before cutover. First back up the database and inspect the counts.
+
+```sh
+teresis backup --db memory.db --out before-move.db
+teresis agent-migrate --from-sqlite memory.db --scope project/atlas --db atlas.agent --dry-run
+```
+
+The default copy includes current facts and their keys. Unkeyed facts get
+stable keys derived from their source IDs. Add `--with-history` to both
+commands to include superseded versions. Old wording becomes readable
+again in the new journal. A broken chain, changed key, ambiguous merge or
+out-of-order replacement stops the transfer. Journal revisions group up
+to 512 different keys at a time and preserve their order of replacement.
+They do not recreate SQLite timestamps, IDs or transaction boundaries.
+
+If the preview reports other live records, the transfer stops unless you
+explicitly add `--facts-only` to leave them in SQLite. There is no override
+for local approvals, private Hermes scopes, detected secrets, unsafe text
+or expiring facts. Deleted and expired records are excluded. The agent
+does not inherit tags, vectors, grants, relations or sync settings.
+Anyone who can open this file can read its full history.
+
+```sh
+teresis agent-migrate --from-sqlite memory.db --scope project/atlas --db atlas.agent
+teresis-agent verify --db atlas.agent
+teresis-agent --db atlas.agent --session planner
+```
+
+The transfer stages a private file, reopens it, replays every frame and
+compares the imported text and keys with the source. It briefly reserves
+the SQLite writer to check for concurrent changes before publishing the
+new file. It will never overwrite an existing journal. A crash before
+publication can leave a private staging directory beside the destination.
+
+Before moving writers, check a few familiar keys with `memory_read` and
+confirm search results. To roll back before new writes, point clients
+back to the original database. After new writes, reconcile them first.
+Edits, deletions and permissions do not propagate between stores. Keep
+SQLite for workflows that need those features.
+The separate `.teresis` format from `mmap migrate` is for the mmap engine.
+
+## Use one journal in Hermes and Studio
+
+Use a native wheel matching the Python version and architecture that runs
+Hermes. The Teresis provider and Studio use Python for their interfaces
+and C++ for the journal. Neither needs SQLite to work with that file.
+Hermes manages its own chat history separately.
+
+For a fresh default profile at `~/.hermes`, choose a private file explicitly.
+
+```sh
+file="$HOME/.hermes/teresis/memory.agent"
+teresis hermes install --activate --profile default --db "$file" --dry-run
+teresis hermes install --activate --profile default --db "$file"
+teresis ui --db "$file"
+```
+
+Start a new Hermes session. Ask it to remember a fact, search for the
+fact in Studio, change it and ask Hermes to recall it. Each save checks
+the version you opened. If another writer got there first, copy your
+draft before refreshing. The original Hermes memory tool owns edits to
+its mirrored entries. Use the native agent API for derived records.
+**Forget removes a record from current results. Its previous text can
+remain in the journal.** Keep the directory private to the profile.
+
+Use **Copy key** in Studio to look up the same fact later. Searching for
+the full key in Studio or Hermes puts its current value first, even if a
+different entry mentions that key in the text. Studio hides entries that
+fail safety checks. Reusing a forgotten key starts a separate history.
+An older compacted file can show fewer versions when the engine cannot
+tell whether a merge reused a key. Retained revisions remain accessible
+by revision in the native API.
+
+The same search works from a terminal. With only a native journal in your
+default workspace, these commands pick it automatically. Use `--db` for a
+Hermes profile, a custom path or a directory containing both formats.
+
+```sh
+teresis recall --db "$file" "atlas/check-in" -n 5
+teresis recall --db "$file" --json
+teresis doctor --db "$file"
+```
+
+Omit the query to list recent entries. Client grants, scope filters and
+time filters require a SQLite workspace. Doctor verifies an existing
+journal read-only. Its SQLite write probe and embedder check only apply
+to a SQLite workspace.
+
+With a native wheel, run `teresis agent-verify --db "$file"` for a read-only
+integrity check. It reports the verified revision as JSON and exits with
+an error if the file is missing or damaged. It does not check whether
+the contents are safe to send to a model. The direct `agent`, `agent-verify`,
+`agent-compact` and `agent-models` commands work without Python's SQLite
+module. Use `teresis-agent verify --db "$file"` to check without Python.
+
+On a native wheel, Studio uses `memory.agent` in the Teresis data directory
+when no workspace exists. An existing `memory.db` stays in use. If both
+files exist, choose one with `--db` or `TERESIS_DB`. Studio does not scan
+Hermes profiles. Always specify the profile journal to open it.
+
+An unconfigured Hermes plugin with native support can start a new private
+journal when there is no prior store. The standard CLI installation without
+a path still sets up SQLite with conversation capture. Native profiles
+support explicit facts, recall and corrections. Keep SQLite for automatic
+capture, client grants, shared scopes, expiration, review and the full
+Studio workspace, including projects and timelines.
+
+### Copy an existing private profile
+
+Back up the profile and pause its writers for the cutover. Run the copy
+from the native Python environment with SQLite and PyYAML available.
+Use the real profile directory. Its `teresis` folder and database files
+must be private to the owner. Here the named profile is `work`.
+
+```sh
+home="$HOME/.hermes/profiles/work"
+teresis agent-migrate --hermes-home "$home" --dry-run --with-history
+teresis agent-migrate --hermes-home "$home" --with-history
+teresis agent-verify --db "$home/teresis/migrated.agent"
+teresis ui --db "$home/teresis/migrated.agent"
+```
+
+Inspect the counts before copying. This only transfers eligible fact
+text and keys from `hermes/work` in the profile's own `teresis/memory.db`.
+Add `--facts-only` only if you accept leaving the reported preferences,
+episodes and other kinds behind. Other scopes remain separate. A shared
+database, grants, incompatible settings or unsafe facts stop the copy.
+The private profile copy excludes earlier versions of forgotten or expired
+facts. It rechecks the profile settings, permissions and destination before
+publishing the journal. The command leaves Hermes settings and the source
+records intact. SQLite can create temporary sidecar files during a preview.
+
+After an interruption, check for `teresis/migrated.agent` in the profile.
+If it is absent, rerun the copy. Never use a temporary `snapshot.agent`.
+An interrupted copy can contain valid records and still be incomplete.
+If the destination exists, verify it and inspect the facts before switching.
+The importer refuses to overwrite an existing destination.
+
+Check familiar facts and revisions in Studio. To switch, set
+`plugins.teresis.db_path` in that profile to the absolute path of
+`migrated.agent`, then start a new session. Keep the old path for
+rollback. Only one file should receive new writes. Reconcile any
+later changes before switching back.
+
 ## Use it from an agent
 
 Start an MCP stdio server for one context. Give other agents different
@@ -74,6 +227,16 @@ c++ -std=c++20 -O3 -pthread native/agent/main.cpp native/agent/store.cpp \
 `teresis-agent compact --db team.agent --keep-revisions 100` replaces
 `teresis agent-compact`. It cannot download the built-in models yet, so fetch
 them once with `teresis agent-models`. It has no `--embed-model` for Ollama.
+
+To check a copied journal with the 0.9.0 program, run
+`teresis-agent verify --db team.agent`. It opens an existing regular file
+read-only and replays the journal under a shared lock. It ignores the
+derived index and leaves both files untouched. A complete replay prints
+`{"verified":true,"revision":42}` with the last journal revision. Missing
+files, symlinks, damaged records and incomplete final writes return a
+nonzero exit status. A successful check establishes internal consistency.
+Compare against the source separately to confirm the copy includes
+everything you intended to move.
 
 Every tool gives the same reply as the Python server, byte for byte, and the
 same text is refused. The rules come from the Python source through
@@ -518,7 +681,8 @@ works in both directions, within one session and snapshot. Use ordinary
 `memory_passages` for files and unlabelled notes.
 
 The optional `speaker_first` flag prioritizes the speaker inferred from
-the first English pronoun such as “I” or “you”. Leave it off unless that
+English pronouns such as “I” or “you”. When both appear, the engine
+keeps ordinary reply order. Leave it off unless that
 speaker is the one you need. For example, “What was I advised to do?”
 mentions the user first but asks for an assistant's advice.
 
@@ -720,14 +884,39 @@ which are sets of separate documents. To go without it, pass only
   Tail replay takes an exclusive handle lock. Caught-up readers share the
   handle and unchanged bitmap pages, and step aside for a waiting writer.
 
+## Recover a missed Hermes update
+
+Hermes owns the entries in `memories/MEMORY.md` and `memories/USER.md`.
+After a built-in edit, Teresis checks the affected entries under the same
+file lock Hermes uses. This protects a memory you delete and add again
+when an earlier correction arrives late.
+
+After 32 conflicting attempts, Teresis logs a warning and saves a pending
+update in a private `.mirror-*` directory beside the journal. The marker
+holds fingerprints and a record ID. Keep this directory private too.
+Open a new writable Hermes session to retry. Teresis checks the current
+profile files again before changing the mirror. It leaves unrelated entries
+alone. Check the result in Studio against the original Hermes entry.
+
+Keep the original profile available. If the source or lock is unreadable,
+or the source file exceeds 1 MiB, check file ownership, permissions and
+size before retrying. A full disk or 128 pending markers can prevent
+saving another marker. Hosts that supply callbacks without profile files
+cannot recover automatically. A repeated correction can be refused when
+the original record ID changed. Check the original memory before editing
+it again. Never replay a saved correction based only on matching text.
+
 ## Open many sessions at once
 
 Every agent process opens the journal for itself. To keep that cheap the
 engine writes a derived index next to it, named `team.agent-index`. All
 processes map the same file. Opening checks its checksums, matches it to the
-journal and replays only what was added since. The first open that would
-replay more than 256 to 2048 revisions refreshes it. That one open is slower
-than a plain replay. Call `store.index()` to do it at a time you choose.
+journal and replays only what was added since. Teresis refreshes the index
+when replay reaches a threshold of 256 to 2,048 revisions. A bulk import
+can also trigger a refresh after 16,384 new records or one sixteenth of
+the indexed record count, whichever is larger. That open can be slower
+than a plain replay. Call `store.index()` after importing to pay that cost
+before starting a session.
 
 The journal stays the only source of truth. You can delete the index or
 leave it out of a backup. One that is missing, stale, from another file or

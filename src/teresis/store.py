@@ -74,6 +74,7 @@ from .ranking import (  # noqa: F401
     _LazyIndexTokenizer,
     _TermCache,
 )
+from .storage_paths import sqlite_workspace
 from .schema import (  # noqa: F401
     _PORTER_TOKENIZER,
     SCHEMA,
@@ -328,7 +329,9 @@ class MemoryStore:
         adaptive_retrieval: bool = False,
         one_shot_recall: bool = False,
     ):
-        self.path = Path(path) if path is not None else default_db_path()
+        self.path = sqlite_workspace(path)
+        if self.path.suffix == ".agent":
+            raise ValueError("use teresis ui --db FILE.agent or AgentStore for native journals")
         if not read_only and str(self.path) != ":memory:":
             self.path.parent.mkdir(parents=True, exist_ok=True)
         self.embedder = _embed.from_env() if embedder == "env" else embedder
@@ -360,6 +363,7 @@ class MemoryStore:
         self._snapshot_depth = 0  # inside _snapshot(): the connection must not be swapped
         self._term_cache = _TermCache()
         self._stats_cache: OrderedDict[tuple, _VisibleStats] = OrderedDict()
+        self._last_totals: tuple[tuple, float, tuple] | None = None
         self._have_changes = False
         self._last_change_head: tuple[int, int, int] | None = None
         self._shared_docs = WeakValueDictionary()
@@ -520,6 +524,7 @@ class MemoryStore:
         self._have_changes = self._has_change_window(self._conn)
         self._local_ranking = not self.read_only or _read_user_version(self._conn) >= 5
         self._stats_cache.clear()  # change counters restart with every connection
+        self._last_totals = None
         self._scope_index_cache.clear()
         self._shared_docs.clear()
         self._write_masks.clear()
@@ -554,6 +559,7 @@ class MemoryStore:
             T.porter_stem.cache_clear()
             self._index_terms.clear()
             self._checked_offers.clear()
+            self._last_totals = None
             self._stats_cache.clear()
             self._scope_index_cache.clear()
             self._shared_docs.clear()
@@ -4408,15 +4414,21 @@ class MemoryStore:
 
     def stats(self, allowed: Callable[[str], bool] | None = None) -> dict[str, Any]:
         """Store totals. With ``allowed`` (a scope predicate) every count covers only readable scopes."""
-        with self._snapshot() as c:
-            return self._stats(c, allowed)
+        with self._lock:
+            # A previous attempt to open a replacement file may have closed _conn.
+            self._ensure_fresh()
+            standalone = not self._conn.in_transaction
+            with self._snapshot() as c:
+                return self._stats(c, allowed, standalone)
 
-    def _stats(self, c: sqlite3.Connection, allowed: Callable[[str], bool] | None) -> dict[str, Any]:
+    def _stats(self, c: sqlite3.Connection, allowed: Callable[[str], bool] | None,
+               standalone: bool) -> dict[str, Any]:
         now = self.clock()
         # Skip whole unreadable scopes before fetching memory rows. Bound the
         # index seeks and SQL parameters, falling back to filtering groups.
         stored = None
         where = ""
+        readable = None
         params: list[Any] = [now]
         if allowed is not None and c.execute("SELECT 1 FROM sqlite_master WHERE name='ix_mem_hash'").fetchone():
             stored = self._stored_scopes(c, 512)
@@ -4427,6 +4439,19 @@ class MemoryStore:
                 elif len(readable) < len(stored):
                     where = " WHERE scope IN (" + ",".join("?" * len(readable)) + ")"
                     params.extend(readable)
+        # Recheck grants above even on a hit. Never publish totals from a transaction
+        # that could roll back, or when the readable scope set was too large to bound.
+        slot = None
+        if standalone and readable is not None and c.execute(
+                "SELECT 1 FROM sqlite_master WHERE name='ix_mem_expiry'").fetchone():
+            slot = (c.total_changes, c.execute("PRAGMA data_version").fetchone()[0],
+                    c.execute("PRAGMA schema_version").fetchone()[0], tuple(readable))
+            if self._last_totals and self._last_totals[0] == slot:
+                _, previous, totals = self._last_totals
+                # The clock can move in either direction without a database change.
+                if not c.execute("SELECT 1 FROM memories WHERE expires_at > ? AND expires_at <= ? LIMIT 1",
+                                 sorted((previous, now))).fetchone():
+                    return self._stats_result(*totals)
         rows = self._q(
             "SELECT scope, count(*) total,"
             " sum(superseded_by IS NULL AND deleted_at IS NULL AND (expires_at IS NULL OR expires_at > ?)) active,"
@@ -4453,15 +4478,14 @@ class MemoryStore:
                                 f"WHERE m.scope IN ({marks})", ok)[0][0]
                 ents = self._q(f"SELECT count(DISTINCT e.entity_key) FROM memory_entities e JOIN memories m "
                                f"ON m.id=e.memory_id WHERE m.scope IN ({marks})", ok)[0][0]
-        return {
-            "path": str(self.path),
-            **row,
-            "vectors": vecs,
-            "entities": ents,
-            "links": links,
-            "embedder": self.embedder.name if self.embedder else None,
-            "scopes": dict(scopes),
-        }
+        totals = ({**row, "vectors": vecs, "entities": ents, "links": links}, scopes)
+        if slot is not None:
+            self._last_totals = slot, now, totals
+        return self._stats_result(*totals)
+
+    def _stats_result(self, counts, scopes):
+        return {"path": str(self.path), **counts,
+                "embedder": self.embedder.name if self.embedder else None, "scopes": dict(scopes)}
 
     def retrieval_multipliers(self) -> dict[str, float]:
         """Return current per-store hybrid multipliers; omitted channels use 1."""

@@ -15,16 +15,20 @@ from copy import copy
 from pathlib import Path
 
 from . import __version__
+from . import agent_cli
 from . import clients as _clients
 from . import dream
 from . import hermes_setup
+from . import hermes_cli
 from . import lessons as _lessons
 from . import mmap_cli
 from . import project_cli
+from . import studio_cli
 from . import rendering as _rendering
 from .branches import RecallProbe
 from .diff import word_diff
 from .schema import check_database_overlap, check_output_path
+from .storage_paths import sqlite_workspace
 from .store import MemoryStore, default_db_path, scope_chain
 from .temporal import parse_as_of
 from .text import error_text
@@ -116,7 +120,7 @@ def _open_store(args):
 
             return open_demo()
         if args.cmd == "conflicts" and args.reopen:
-            path = Path(args.db) if args.db else default_db_path()
+            path = sqlite_workspace(args.db)
             if not path.exists():
                 raise ValueError("no database to reopen this pair in")
             return MemoryStore(path, embedder=None, reranker=None)
@@ -131,7 +135,7 @@ def _open_store(args):
                 or (args.cmd == "sessions" and args.sessions_cmd in ("search", "recall", "show", "list"))
                 or (args.cmd == "restore" and args.apply is None)
                 or (args.cmd == "branch" and args.branch_cmd in ("list", "diff", "recall"))):
-            path = Path(args.db) if args.db else default_db_path()
+            path = sqlite_workspace(args.db)
             try:
                 info = path.stat()
             except FileNotFoundError:
@@ -375,7 +379,7 @@ def _sync_command(args) -> int:
 
     from . import sync
 
-    db = Path(args.db) if args.db else default_db_path()
+    db = sqlite_workspace(args.db)
     if args.sync_cmd == "merge":
         print(json.dumps(sync.merge_database(Path(args.src), db, dry_run=args.dry_run)))
     elif args.sync_cmd in ("import", "pull"):
@@ -614,21 +618,18 @@ def build_parser() -> argparse.ArgumentParser:
     demo.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help="machine-readable output")
     demo.add_argument("--db", help=argparse.SUPPRESS)
     mmap_cli.add_parser(sub)
-    agent = sub.add_parser("agent", help="serve one native agent context over MCP stdio")
-    agent.add_argument("--db", required=True, metavar="PROJECT.agent")
-    agent.add_argument("--session", required=True, help="unique, stable name for one context")
-    agent.add_argument("--branch", default="main")
-    encoders = agent.add_mutually_exclusive_group()
-    encoders.add_argument("--embed-model", help="embed writes and queries with this local Ollama model")
-    encoders.add_argument("--models", nargs="?", const="", metavar="DIR",
-                          help="search by meaning and reread results with the models from `teresis agent-models`")
-    agent.add_argument("--fast", action="store_true", help="with --models: use the smaller, faster reader")
-    models = sub.add_parser("agent-models", help="download the models that agent recall can run (about 240 MB)")
-    models.add_argument("--dir", help="where to keep them (default: ~/.cache/teresis/agent-models)")
-
-    compact = sub.add_parser("agent-compact", help="expire old agent history and replace its journal")
-    compact.add_argument("--db", required=True, metavar="PROJECT.agent")
-    compact.add_argument("--keep-revisions", required=True, type=int, help="retain this many recent journal revisions")
+    transfer = sub.add_parser("agent-migrate", help="copy one SQLite scope to a new standalone agent journal")
+    source = transfer.add_mutually_exclusive_group(required=True)
+    source.add_argument("--from-sqlite", type=Path, metavar="SOURCE.db")
+    source.add_argument("--hermes-home", type=Path, metavar="PROFILE",
+                        help="copy this private profile’s facts into teresis/migrated.agent")
+    transfer.add_argument("--db", type=Path, default=argparse.SUPPRESS, metavar="PROJECT.agent")
+    transfer.add_argument("--scope", help="one exact scope in a single trust boundary")
+    transfer.add_argument("--dry-run", action="store_true", help="validate and report counts without writing")
+    transfer.add_argument("--with-history", action="store_true", help="include superseded fact revisions")
+    transfer.add_argument("--facts-only", action="store_true", help="allow other live record kinds to be excluded")
+    transfer.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
+    agent_cli.add_parsers(sub)
 
     branch = sub.add_parser("branch", help="stage and merge isolated memory writes", parents=[common])
     actions = branch.add_subparsers(dest="branch_cmd", required=True)
@@ -692,21 +693,7 @@ def build_parser() -> argparse.ArgumentParser:
     ask.add_argument("--limit", type=int, default=5, help="maximum number of complete records (1–10)")
     ask.add_argument("--client", dest="project_client", metavar="ID", help="registered local client ID")
 
-    q = sub.add_parser("recall", help="search memories", parents=[common])
-    q.add_argument("query", nargs="?", default="")
-    q.add_argument("-s", "--scope")
-    q.add_argument("--no-inherit", action="store_true")
-    q.add_argument("-n", "--k", type=int, default=8)
-    q.add_argument("--kind", action="append")
-    q.add_argument("-t", "--tag", action="append")
-    q.add_argument("--budget", type=int, help="fit whole results within this estimated token count")
-    q.add_argument("--as-of", type=parse_as_of,
-                   help="unix time or ISO 8601 date/datetime (naive = UTC)")
-    q.add_argument("--since", type=parse_as_of, help="saved at or after this Unix or ISO time (UTC by default)")
-    q.add_argument("--until", type=parse_as_of, help="saved before this Unix or ISO time (UTC by default)")
-    q.add_argument("--explain", action="store_true")
-    q.add_argument("--index", action="store_true",
-                   help="one short line per hit with its token cost; read the ones you want with `get`")
+    studio_cli.add_recall_parser(sub, common)
 
     g = sub.add_parser("get", help="full text of memories by id or memory:// URI", parents=[common])
     g.add_argument("ids", nargs="+", help="memory ids or memory://scope/key URIs")
@@ -900,27 +887,7 @@ def build_parser() -> argparse.ArgumentParser:
     w.add_argument("--all-profiles", action="store_true",
                    help="admin: also reach private hermes/<profile> memories")
 
-    hm = sub.add_parser("hermes", help="Hermes Agent integration")
-    hm_sub = hm.add_subparsers(dest="hermes_cmd", required=True)
-    hi = hm_sub.add_parser("install", help="install the Teresis memory provider", parents=[common])
-    hi.add_argument("--home", default=None, help="Hermes home (default $HERMES_HOME or ~/.hermes)")
-    hi.add_argument("--link", action="store_true", help="symlink this checkout instead of copying (dev)")
-    hi.add_argument("--activate", action="store_true", help="select Teresis for the named Hermes profile")
-    hi.add_argument("--profile", help="Hermes profile for --activate (e.g. default or work)")
-    hi.add_argument("--dry-run", action="store_true", help="preflight --activate without changing Hermes config")
-    hi.add_argument("--capture-turns", action=argparse.BooleanOptionalAction, default=None,
-                    help="with --activate: save conversations in the local database so Hermes can recall them "
-                         "(on for a first install; an existing install keeps its setting)")
-    hi.add_argument("--import-existing", action=argparse.BooleanOptionalAction, default=None,
-                    help="with --activate: import existing MEMORY.md and USER.md into Teresis "
-                         "(automatic on a first install when those files exist)")
-    him = hm_sub.add_parser("import", help="import built-in Hermes MEMORY.md and USER.md into teresis", parents=[common])
-    him.add_argument("--home", default=None, help="Hermes home or profile dir (default $HERMES_HOME or ~/.hermes)")
-    him.add_argument("--scope", default=None, help="target scope for MEMORY.md (default from config.yaml)")
-    him.add_argument("--user-scope", default=None,
-                     help="target scope for USER.md (default: hermes/<profile>/user[/<scope>], private to the profile; "
-                          "'user' shares it with other profiles and MCP agents)")
-    him.add_argument("--dry-run", action="store_true", help="count entries without writing")
+    hermes_cli.add_parser(sub, common)
 
     b = sub.add_parser("bench", help="run the retrieval benchmark", parents=[common])
     b.add_argument("--scale", type=int, default=10000, help="distractor memories for the latency test")
@@ -935,12 +902,7 @@ def build_parser() -> argparse.ArgumentParser:
     rv.add_argument("ids", nargs="*", help="memory ids (or unique prefixes of 6+ characters)")
     rv.add_argument("--expected-revision", help="approve or reject only the version shown by review --json")
 
-    ui = sub.add_parser("ui", help="open Teresis Studio, the local memory inspector", parents=[common])
-    ui.add_argument("--host", default="127.0.0.1")
-    ui.add_argument("--port", type=int, default=7878)
-    ui.add_argument("--no-browser", action="store_true")
-    ui.add_argument("--demo", action="store_true",
-                    help="practice in a disposable sample database, ignoring --db and TERESIS_DB")
+    studio_cli.add_parser(sub, common)
 
     st = sub.add_parser("setup", help="pin supported desktop MCP launchers to this store", parents=[common])
     st.add_argument("--home", default=None, help="home directory to configure (default ~)")
@@ -949,10 +911,7 @@ def build_parser() -> argparse.ArgumentParser:
                     help="also activate Teresis for this Hermes profile (e.g. default)")
     st.add_argument("--dry-run", action="store_true")
 
-    dr = sub.add_parser("doctor", help="probe the DB and check saved launcher configuration", parents=[common])
-    dr.add_argument("--home", default=None)
-    dr.add_argument("--embed", action="store_true", help="also ping the configured embedder")
-    dr.add_argument("--proof", action="store_true", help="report write and recall timings for the rolled-back probe")
+    studio_cli.add_doctor_parser(sub, common)
 
     sy = sub.add_parser("sync", help="encrypted multi-machine sync")
     sy_sub = sy.add_subparsers(dest="sync_cmd", required=True)
@@ -1038,6 +997,10 @@ def main(argv: list[str] | None = None) -> int:
             "remember", "recall", "get", "timeline", "context", "update", "forget", "history", "vault", "review",
             "lesson", "sessions"):
         p.error(f"--client cannot be used with {args.cmd}; MCP launchers use serve --client ID")
+    if args.cmd in ("ui", "recall", "doctor"):
+        status = studio_cli.run_native(args)
+        if status is not None:
+            return status
     if args.cmd == "conflicts":
         if bool(args.reopen) != (args.token is not None):
             p.error("--reopen and --token must be used together")
@@ -1058,51 +1021,44 @@ def main(argv: list[str] | None = None) -> int:
         except (ImportError, OSError, ValueError, RuntimeError, sqlite3.Error) as exc:
             print(f"teresis demo: {exc}", file=sys.stderr)
             return 1
-    if args.cmd == "agent-models":
+    if args.cmd == "agent-migrate":
+        from .agent_migrate import migrate_agent, migrate_hermes
+
+        if args.hermes_home is not None and (args.db is not None or args.scope is not None):
+            p.error("--hermes-home selects its own private database, scope and journal")
+        if args.from_sqlite is not None and not (args.db and args.scope):
+            p.error("--from-sqlite requires --scope and --db")
+        options = dict(dry_run=args.dry_run, with_history=args.with_history, facts_only=args.facts_only)
         try:
-            from .agent_models import fetch
-
-            print(fetch(args.dir, say=lambda line: print(f"fetching {line}", file=sys.stderr)))
-            return 0
-        except (ImportError, OSError, ValueError) as exc:
-            print(f"teresis agent-models: {exc}", file=sys.stderr)
+            if args.hermes_home is not None:
+                report = migrate_hermes(args.hermes_home, **options)
+            else:
+                report = migrate_agent(args.from_sqlite, Path(args.db), args.scope, **options)
+        except (ImportError, OSError, ValueError, RuntimeError, sqlite3.Error) as exc:
+            print(f"teresis agent-migrate: {exc}", file=sys.stderr)
             return 1
-    if args.cmd == "agent-compact":
-        try:
-            from .agent_store import AgentStore
-
-            if not Path(args.db).is_file():
-                raise ValueError("expected an existing agent journal")
-            with AgentStore(args.db) as store:
-                cutoff = store.compact(keep_revisions=args.keep_revisions)
-            print(json.dumps({"oldest_revision": cutoff}))
+        if args.json:
+            print(json.dumps(report))
             return 0
-        except (ImportError, OSError, ValueError, RuntimeError, TypeError) as exc:
-            print(f"teresis agent-compact: {exc}", file=sys.stderr)
-            return 1
-    if args.cmd == "agent":
-        try:
-            from .agent_mcp import AgentServer
-            from .agent_store import AgentStore
-
-            encoder = reader = None
-            if args.fast and args.models is None:
-                raise ValueError("--fast needs --models")
-            if args.models is not None:
-                from .agent_models import load
-
-                encoder, reader = load(args.models or None, fast=args.fast)
-            elif args.embed_model:
-                from .embed import OllamaEmbedder
-
-                encoder = OllamaEmbedder(args.embed_model, "http://127.0.0.1:11434", no_redirect=True)
-            with AgentStore(args.db, branch=args.branch, embedder=encoder, reader=reader) as store:
-                store.sync(args.session)
-                AgentServer(store, args.session).serve()
-            return 0
-        except (ImportError, IndexError, OSError, ValueError, RuntimeError) as exc:
-            print(f"teresis agent: {exc}", file=sys.stderr)
-            return 1
+        action = "Inspected" if args.dry_run else "Copied and verified"
+        facts, versions = report["facts"], report["historical"]
+        print(f"{action} {facts} {'fact' if facts == 1 else 'facts'} and "
+              f"{versions} previous {'version' if versions == 1 else 'versions'}.")
+        excluded = report["other_live_records"]
+        if excluded:
+            print(f"Excluded {excluded} other live {'record' if excluded == 1 else 'records'}.")
+        print("Only text and keys transfer. Keep SQLite for recovery and access controls.")
+        if report["requires_facts_only"]:
+            print("Pass --facts-only to accept exclusions.")
+        if args.hermes_home is not None:
+            if report["excluded_preferences"]:
+                print(f"Excluded preferences in the user scope: {report['excluded_preferences']}.")
+            print("Hermes settings are unchanged.")
+            if report["verified"]:
+                print(f"Inspect the copy with teresis ui --db {shlex.quote(report['destination'])}")
+        return 0
+    if args.cmd in agent_cli.COMMANDS:
+        return agent_cli.run(args)
     if args.cmd == "mmap":
         try:
             status = mmap_cli.run(args)
@@ -1115,94 +1071,7 @@ def main(argv: list[str] | None = None) -> int:
 
         return bench_main(scale=args.scale, as_json=args.json)
     if args.cmd == "hermes":
-        from .hermes_setup import import_memories, install
-
-        if args.home is not None and not str(args.home).strip():
-            p.error("--home must be a non-empty path")
-        env_home = os.environ.get("HERMES_HOME")
-        if args.home is None and env_home is not None and not env_home.strip():
-            p.error("HERMES_HOME is set but empty; unset it or pass --home <dir>")
-        home = args.home or env_home or str(Path.home() / ".hermes")
-        if args.hermes_cmd == "install":
-            if args.activate:
-                from .hermes_install import _CAPTURE_KEY, activate
-
-                if args.home is not None or args.link:
-                    p.error("hermes install --activate cannot be combined with --home or --link")
-                profile = args.profile or "default"
-                try:
-                    res = activate(profile, args.db, dry_run=args.dry_run,
-                                   capture_turns=args.capture_turns,
-                                   import_existing=args.import_existing)
-                except (OSError, ValueError) as exc:
-                    print(f"Teresis Hermes setup stopped: {exc}", file=sys.stderr)
-                    return 1
-                if args.json:
-                    print(json.dumps(res, indent=2))
-                else:
-                    print(f"{res['status']}: Teresis for Hermes profile {res['profile']} → {res['db']}")
-                    if res.get("plugin_update"):
-                        print(f"planned: plugin files {res['plugin_update']}" if args.dry_run
-                              else f"Plugin files: {res['plugin_update']}")
-                    profile_arg = shlex.quote(res["profile"])
-                    if res.get("defaults_now_off"):
-                        names = " and ".join(key.rsplit(".", 1)[1] for key in res["defaults_now_off"])
-                        them = "them" if len(res["defaults_now_off"]) > 1 else "it"
-                        print(f"Note: the old plugin had {names} on by default. This version has {them} off, "
-                              f"and this profile does not set {them}, so {them} will be off. To keep {them} on:")
-                        for key in res["defaults_now_off"]:
-                            print(f"  hermes --profile {profile_arg} config set {key} true")
-                    if res.get("user_scope_now_private"):
-                        print("Note: the old plugin saved USER facts to the shared 'user' scope. This version saves them "
-                              "per profile and no longer reads 'user' by default; nothing was moved. To keep reading "
-                              "those facts:")
-                        value = shlex.quote(res.get("extra_scopes_with_user") or "user")
-                        print(f"  hermes --profile {profile_arg} config set plugins.teresis.extra_scopes {value}")
-                    if args.dry_run:
-                        if res.get("capture_turns") == "planned":
-                            print("planned: turn capture on")
-                        if imp := res.get("imported"):
-                            total = imp["memory_entries"] + imp["user_entries"]
-                            print(f"planned: import {total} existing Hermes memor{'y' if total == 1 else 'ies'}")
-                    else:
-                        if imp := res.get("imported"):
-                            print(f"Imported {imp['created']} existing Hermes memor{'y' if imp['created'] == 1 else 'ies'} "
-                                  f"({imp['duplicates']} already present).")
-                        print(f"Check: hermes --profile {shlex.quote(res['profile'])} memory status")
-                        print("Start a new Hermes session to use Teresis.")
-                        if res.get("capture_turns") == "on":
-                            print(f"Conversations are saved on this computer in {res['db']}. To turn that off: "
-                                  f"hermes --profile {shlex.quote(res['profile'])} config set "
-                                  "plugins.teresis.capture_turns false")
-                        elif "capture_turns" not in res and _CAPTURE_KEY not in res.get("defaults_now_off", ()):
-                            print("To let recall use past conversation, turn capture on: "
-                                  f"hermes --profile {shlex.quote(res['profile'])} config set "
-                                  "plugins.teresis.capture_turns true")
-                return 0
-            if args.profile or args.dry_run or args.db or args.capture_turns is not None or args.import_existing is not None:
-                p.error("--profile, --dry-run, --db, --capture-turns and --import-existing apply to hermes install --activate")
-            try:
-                dest = install(home, link=args.link)
-            except (OSError, ValueError) as exc:
-                print(f"Teresis Hermes setup stopped: {exc}", file=sys.stderr)
-                return 1
-            print(f"installed teresis provider at {dest}\nactivate: hermes config set memory.provider teresis")
-            return 0
-        try:
-            res = import_memories(home, db_path=args.db, scope=args.scope, user_scope=args.user_scope,
-                                  dry_run=args.dry_run)
-        except (OSError, ValueError) as exc:
-            print(f"Teresis Hermes import stopped: {exc}", file=sys.stderr)
-            return 1
-        if args.json:
-            print(json.dumps(res, indent=2))
-        else:
-            mode = "dry-run" if res["dry_run"] else f"created {res['created']}, skipped {res['duplicates']} duplicates"
-            print(f"hermes import ({res['hermes_home']} -> {res['db_path']}): "
-                  f"{res['memory_entries']} MEMORY.md ({res['scope']}), "
-                  f"{res['user_entries']} USER.md ({res['user_scope']}) — {mode}")
-        return 0
-
+        return hermes_cli.run(args, p)
     if args.cmd == "setup":
         from .doctor import setup
 
@@ -1215,24 +1084,6 @@ def main(argv: list[str] | None = None) -> int:
             for r in rows:
                 print(f"{r['status']:12} {r['name']:14} {r['detail']}")
         return 1 if any(r["status"] in {"failed", "partial"} for r in rows) else 0
-    if args.cmd == "doctor":
-        from .doctor import run_doctor
-
-        res = run_doctor(args.db, home=None if not args.home else Path(args.home), embed=args.embed, proof=args.proof)
-        if args.json:
-            print(json.dumps(res, indent=2))
-        else:
-            for c in res["checks"]:
-                mark = "ok  " if c["ok"] else ("warn" if c.get("warning") else "FAIL")
-                print(f"{mark} {c['name']:16} {c['detail']}")
-            queue = (res.get("provenance") or {}).get("queue") or []
-            if queue:
-                print(f"\ncandidate queue ({len(queue)}):")
-                for it in queue[:10]:
-                    print(f"  {it['id']}  [{it['intended_kind']} · origin={it['origin']} · {it['age_days']}d] "
-                          f"{(it['content'] or '')[:100]}")
-            print(f"\n{'healthy' if res['ok'] else 'problems found'} · db {res['db']}")
-        return 0 if res["ok"] else 1
 
     if args.cmd == "backup":
         return _backup(args)

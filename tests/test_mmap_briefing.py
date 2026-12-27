@@ -260,6 +260,58 @@ class BriefingTests(unittest.TestCase):
             self.assertEqual([(c.told.id, c.now.id) for c in done.corrections], [(plan, done.written)])
             self.assertFalse(b.sync().corrections)
 
+    def test_repeated_look_preserves_account_until_new_delivery(self):
+        with self.Store(self.path) as store:
+            region = store.add("Region is Oslo", key="region")
+            b = store.briefing()
+            b.look("region")
+            b.look("owner")
+            saved = b.save()
+            b = store.briefing(saved)
+            for key, known in (("region", [region]), ("owner", [])):
+                update = b.look(key)
+                self.assertEqual((update.horizon, update.known), (region, known))
+                self.assertFalse(update.fresh or update.corrections)
+                self.assertEqual(b.save(), saved)
+            b.forget([region])
+            self.assertEqual([n.id for n in b.look("region").fresh], [region])
+            owner = store.add("Priya owns deploys", key="owner")
+            moved = store.add("Region is Bergen", key="region")
+            update = b.look("region")
+            self.assertEqual((update.horizon, update.known), (moved, [moved]))
+            self.assertEqual([n.id for n in update.fresh], [owner])
+            self.assertEqual([(c.told.id, c.now.id) for c in update.corrections], [(region, moved)])
+            self.assertFalse(b.look("region").corrections)
+
+    def test_repeated_look_finds_watched_text_after_point_read(self):
+        with self.Store(self.path) as writer:
+            region = writer.add("Oslo", key="region")
+            writer.checkpoint()
+            with self.Store(self.path, read_only=True) as reader:
+                b = reader.briefing()
+                b.look("region")
+                b.ask("deployment", watch=True)
+                match = writer.add("Deployment starts tomorrow", key="schedule")
+                # The point read sees the commit but can defer its text index.
+                self.assertEqual(reader.lookup("schedule"), match)
+                update = b.look("region")
+                self.assertEqual(update.known, [region])
+                self.assertEqual([n.id for n in update.fresh], [match])
+                self.assertFalse(b.look("region").fresh)
+
+    def test_repeated_look_runs_watches_pending_after_guarded_write(self):
+        with self.Store(self.path) as store:
+            b = store.briefing()
+            b.ask("deployment", watch=True)
+            b.look("owner")
+            match = store.add("Deployment starts tomorrow")
+            written = b.add("Region is Oslo", key="region").written
+            self.assertTrue(written)
+            update = b.look("owner")
+            self.assertEqual(update.horizon, written)
+            self.assertEqual([n.id for n in update.fresh], [match])
+            self.assertFalse(b.look("owner").fresh)
+
     def test_absent_key_blocks_a_write_once_it_appears(self):
         with self.Store(self.path) as store:
             b = store.briefing()

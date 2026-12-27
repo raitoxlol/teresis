@@ -35,6 +35,23 @@ $("#detail").onclick = e => {
 function panelError(err) {
   const el = $("#error");
   el.textContent = err.message;
+  const draft = $("#detail textarea[name=content]");
+  if (journal && err.status === 409 && draft) {
+    el.append(" Copy your draft before closing, then refresh to see the latest version. ");
+    const copy = document.createElement("button");
+    copy.type = "button";
+    copy.textContent = "Copy draft";
+    copy.onclick = async () => {
+      try {
+        await navigator.clipboard.writeText(draft.value);
+        copy.textContent = "Draft copied";
+      } catch {
+        draft.select();
+        copy.textContent = "Draft selected";
+      }
+    };
+    el.append(copy);
+  }
   el.hidden = false;
   el.scrollIntoView({block: "nearest"});
 }
@@ -218,6 +235,18 @@ function editMemory(m) {
   const kindOptions = types.map(v => `<option>${v}</option>`).join("");
   const options = scopes.filter(r => r.resumable !== false).map(r => `<option value="${esc(r.scope)}"></option>`).join("");
   const content = `<label>Memory<textarea name="content" rows="5" placeholder="What should Teresis remember?" autofocus required>${esc(m?.content)}</textarea></label>`;
+  if (journal) {
+    const key = m ? `<p>Editing <code>${esc(m.key)}</code> creates a new version. Results based on this memory may become inactive.</p>`
+      : `<label>Key <span class="subtle">(optional)</span><input name="key" autocomplete="off" placeholder="e.g. deploy.day"></label>
+         <p class="subtle">Leave the key blank to generate one. Anyone who can read this journal can see the memory.</p>`;
+    return actionForm(m ? "Edit memory" : "New memory", content + key, m ? "Save changes" : "Save memory", async fields => {
+      const body = {content: fields.get("content").trim()};
+      if (m) body.expected_revision = m.revision;
+      else body.key = fields.get("key").trim();
+      const saved = await post(m ? memoryPath(m.id) : "memories", body);
+      return {open: saved.id, message: "Memory saved"};
+    });
+  }
   const setup = m ? `<p class="subtle">Changes to the text create a version in <code>${esc(m.scope)}</code>.
     You can still inspect earlier versions.</p>` : `<div class="columns">
       <label>Scope<input name="scope" list="scopes" maxlength="512" required value="${esc(active)}" autocomplete="off">
@@ -247,7 +276,9 @@ function editMemory(m) {
 }
 
 function forgetMemory(m) {
-  actionForm("Forget memory?", `<p>This removes the memory from active recall. It remains in the database until purged.</p>
+  const note = journal ? "This hides the memory from Browse and Recall. Results that rely on it may disappear too. The journal keeps the text in its history."
+    : "This removes the memory from active recall. It remains in the database until purged.";
+  actionForm("Forget memory?", `<p>${note}</p>
     <blockquote>${esc(m.content)}</blockquote>`, "Forget memory", async () => {
     await post(memoryPath(m.id) + "/forget", {expected_revision: m.revision});
     return {message: "Memory forgotten"};
@@ -321,6 +352,10 @@ function properties(rows) {
 }
 
 function showStats() {
+  if (journal) return showPanel("Native journal", `
+    ${properties([["File", stats.journal], ["Active memories", stats.active], ["Teresis", stats.version]])}
+    <p>This file holds one shared workspace. Everyone with access to the file can read its memories.</p>
+    <p>Browse and Recall show current memories. Open one to see its recent versions. Forgetting a memory leaves its text in the journal.</p>`);
   const rows = [["Active memories", stats.active], ["Total records", stats.total], ["Replaced", stats.superseded],
     ["Forgotten", stats.deleted], ["Waiting for review", stats.review], ["Entities", stats.entities], ["Links", stats.links]];
   showPanel(stats.demo ? "Practice database" : "Local database", `
@@ -367,10 +402,10 @@ async function openParents(id, scope, offset = 0) {
 }
 
 function versionRow(h, index, lastMerge) {
-  const offer = index >= lastMerge && h.status === "superseded" && h.kind !== "episode" &&
+  const offer = !journal && index >= lastMerge && h.status === "superseded" && h.kind !== "episode" &&
     !h.key?.startsWith("block.") && canResume(h.scope);
   return `<li>
-    <div class="meta">${badge(statusLabel(h.status), h.status === "current")}${fmt(h.created_at, true)}
+    <div class="meta">${badge(statusLabel(h.status), h.status === "current")}${journal ? `Record ${esc(h.id)}` : fmt(h.created_at, true)}
       ${h.block ? ` · ${esc(h.block.max_chars)} character limit` : ""}</div>
     <p class="diff">${h.diff_html ?? esc(h.content)}</p>
     ${parentButton(h)}
@@ -381,24 +416,24 @@ function versionRow(h, index, lastMerge) {
 async function openMemory(id, notice = "", back = null) {
   const request = showPanel("Memory", "<p>Reading memory…</p>");
   try {
-    const {memory: m, receipt, entities, history, older_id, newer_id} = await api(memoryPath(id) + "?window=20");
+    const {memory: m, receipt, entities, history, history_truncated, history_hidden, older_id, newer_id} = await api(memoryPath(id) + "?window=20");
     if (request !== panelId || !panel.open) return;
     const active = ["current", "candidate", "needs_recheck"].includes(m.status);
     const origin = receipt?.origin === "user-explicit-tool" ? "Saved by the user" : receipt?.said;
-    const rows = [
+    const rows = journal ? [["Record", m.id], ["Key", m.key], ["Source records", m.inputs.join(", ")]] : [
       ["ID", m.id], ["Scope", m.scope], ["Key", m.key], ["Source", m.source], ["Origin", origin],
       ["Trust", receipt?.trust], ["Agent", receipt?.agent], ["Importance", m.importance],
       ["Created", fmt(m.created_at, true)], ["Updated", fmt(m.updated_at, true)],
       ["Expires", m.expires_at != null ? fmt(m.expires_at, true) : null], ["Accesses", m.access_count ?? 0],
     ];
-    const controls = active ? `<div class="actions">
+    const controls = active && m.editable !== false ? `<div class="actions">
       <button id="edit" class="primary">${m.block ? "Edit block" : "Edit"}</button>
-      ${m.block ? '<button id="append">Add a line</button>' : `<button id="pin">${m.pinned ? "Unpin" : "Pin"}</button>`}
+      ${journal ? "" : m.block ? '<button id="append">Add a line</button>' : `<button id="pin">${m.pinned ? "Unpin" : "Pin"}</button>`}
       <button id="forget" class="quiet">Forget</button></div>` : "";
     const warning = m.status === "needs_recheck" ? "Supporting evidence has changed. Check this decision before relying on it." :
       (receipt?.stale?.length || receipt?.stale_whole ? "Newer records may have replaced information in this conversation." : "");
     const lastMerge = history.reduce((last, row, i) => "parent_count" in row ? i : last, -1);
-    const label = older_id || newer_id ? "Nearby versions" : `Versions · ${history.length}`;
+    const label = history_truncated ? `Latest ${history.length} retained versions` : older_id || newer_id ? "Nearby versions" : `Versions · ${history.length}`;
     const versions = history.length > 1 ? `<section><div class="section-head"><h3>${label}</h3>
       ${newer_id ? `<button data-open="${esc(newer_id)}">Newer versions</button>` : ""}</div>
       <ol class="versions">${history.map((v, i) => versionRow(v, i, lastMerge)).reverse().join("")}</ol>
@@ -413,29 +448,33 @@ async function openMemory(id, notice = "", back = null) {
       ${m.block ? `<p class="subtle">${Array.from(m.content).length}/${esc(m.block.max_chars)} characters</p>` : ""}
       ${m.tags?.length ? `<div class="meta">${m.tags.map(t => badge(t)).join("")}</div>` : ""}
       ${controls}
+      ${history_hidden ? '<p class="subtle">Earlier versions are hidden by safety checks.</p>' : ""}
       ${versions}
       <section><div class="section-head"><h3>Source &amp; details</h3>
+        ${journal ? '<button id="copy-key" class="quiet">Copy key</button>' : ""}
         <button id="copy" class="quiet">${icon("copy")}Copy ID</button></div>${properties(rows)}</section>
       ${entityChips(entities)}
     </div>`);
-    if (active) {
+    if (active && m.editable !== false) {
       $("#edit").onclick = () => m.block ? editBlock(m) : editMemory(m);
       $("#forget").onclick = () => forgetMemory(m);
       if (m.block) $("#append").onclick = () => editBlock(m, true);
-      else $("#pin").onclick = () => commit(async () => {
+      else if (!journal) $("#pin").onclick = () => commit(async () => {
         await post(memoryPath(id) + "/pin", {pinned: !m.pinned, expected_revision: m.revision});
         return {message: m.pinned ? "Memory unpinned" : "Memory pinned", open: id};
       });
     }
-    $("#copy").onclick = async e => {
+    const copyField = (value, name) => async e => {
       const button = e.currentTarget;
       try {
-        await navigator.clipboard.writeText(id);
-        button.textContent = "ID copied";
+        await navigator.clipboard.writeText(value);
+        button.textContent = name + " copied";
       } catch {
-        button.textContent = "Select the ID below";
+        button.textContent = "Select the " + name + " below";
       }
     };
+    $("#copy").onclick = copyField(id, "ID");
+    if (journal) $("#copy-key").onclick = copyField(m.key, "Key");
     if (back) $("#back").onclick = back;
     panel.querySelectorAll("[data-parents]").forEach(button => {
       button.onclick = () => openParents(button.dataset.parents, button.dataset.scope);

@@ -59,6 +59,80 @@ def crash_writer(path, replies):
 
 
 class StoreTests(unittest.TestCase):
+    def test_live_session_checks_publish_and_indirect_removals(self):
+        db = self.store
+        source = db.write("seed", [Entry("source", "v1")]).ids[0]
+        mid = db.write("mid", [Entry("middle", "v1", [source])]).ids[0]
+        leaf = db.write("leaf", [Entry("result", "v1", [mid])])
+        keys = ["result", "source"] + [f"missing/{i}" for i in range(100)]
+        db.observe("read", "a", keys, version=leaf.revision)
+        version = self.open().write("noise", [Entry("other", "ok")]).revision
+        with self.assertRaisesRegex(ValueError, "snapshot"):
+            db.work("late", "a", ["source"], version=version - 1)
+        read = db.work("again", "a", ["source"], version=version)
+        edit = db.publish("edit", "a", [Entry("source", "v2")], receipt=read.revision)
+        self.assertEqual([c.key for c in db.sync("a").pending], ["result"])
+        db.write("noise2", [Entry("other", "again")])
+        with self.assertRaisesRegex(ValueError, "pending"):
+            db.publish("bad", "a", [Entry("source", "v3")], receipt=edit.revision)
+        db.acknowledge("ack", "a", version=db.sync("a").head)
+        db.write("appear", [Entry("missing/5", "here")])
+        self.assertEqual([c.key for c in db.sync("a").pending], ["missing/5"])
+
+    def test_sparse_exact_tracks_branch_visibility_and_newer_writes(self):
+        db = self.store
+        prefix = "@hermes/memory/"
+        source = db.write("source", [Entry("input", "original")])
+        old, newer, derived = db.write("mirror", [
+            Entry(prefix+"a", "same"), Entry(prefix+"b", "same"),
+            Entry(prefix+"c", "derived", source.ids)]).ids
+        padding = [Entry(f"note/{i}", "same") for i in range(4200)]
+        db.write("pad", padding)
+        db.fork("fork", "snapshot")
+        self.assertTrue(db.index())
+        reader = self.open()
+        def lookup(store, text):
+            row = store.find_exact(prefix, text)[1]
+            return row.id if row else 0
+        self.assertEqual(lookup(reader, "same"), newer)
+        self.assertEqual(lookup(reader, "derived"), derived)
+        db.write("change", [Entry(prefix+"b", erase=True), Entry("input", "changed")])
+        self.assertEqual(lookup(reader, "same"), old)
+        self.assertEqual(lookup(reader, "derived"), 0)
+        reader.branch = "snapshot"
+        self.assertEqual(lookup(reader, "same"), newer)
+        self.assertEqual(lookup(reader, "derived"), derived)
+        reader.branch = "main"
+        head, _ = reader.find_exact(prefix, "missing")
+        added = db.write("new", [Entry(prefix+"d", "missing")]).ids[0]
+        db.write("bury", padding[:100])
+        with self.assertRaisesRegex(ValueError, "record changed"):
+            reader.replace(prefix+"e", "missing", expected_id=0, expected_head=head,
+                           match=(prefix, "missing", 0))
+        self.assertEqual(lookup(reader, "missing"), added)
+        for p in ("note/", "absent/", "@hermes/user/", prefix):
+            rows, _ = reader.browse(limit=5000)
+            expected = next((r.id for r in rows if r.key.startswith(p) and r.text == "same"), 0)
+            row = reader.find_exact(p, "same")[1]
+            self.assertEqual(row.id if row else 0, expected)
+
+    def test_sparse_exact_recovers_interrupted_append(self):
+        db = self.store
+        db.write("pad", [Entry(f"note/{i}", "other") for i in range(4200)])
+        boundary = self.path.stat().st_size
+        db.write("interrupted", [Entry("mirror/a", "lost")])
+        copy = self.path.with_name("cut.agent")
+        copy.write_bytes(self.path.read_bytes()[:-1])
+        self.assertGreater(copy.stat().st_size, boundary)
+        with AgentStore(copy) as reader:
+            self.assertIsNone(reader.find_exact("mirror/", "lost")[1])
+            reader.write("retry", [Entry("mirror/b", "kept")])
+            reader.write("pad2", [Entry(f"other/{i}", "other") for i in range(100)])
+            self.assertIsNone(reader.find_exact("mirror/", "lost")[1])
+            self.assertEqual(reader.find_exact("mirror/", "kept")[1].key, "mirror/b")
+            reader.verify()
+
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -470,6 +544,24 @@ class StoreTests(unittest.TestCase):
         self.assertTrue(db.index())
         self.assertEqual(hints(self.open(), "p/a", at=5), expected)
 
+    def test_suggestions_during_other_branch_activity(self):
+        db = self.store
+        db.write("seed", [Entry(k, k) for k in ("p/a", "p/b", "p/c")])
+        db.work("pair", "alice", ["p/a", "p/b"], version=1)
+        fork = db.fork("fork", "feature")
+        child = self.open("feature")
+        self.assertEqual([h.key for h in db.suggest("p/new")], ["p/a", "p/b"])
+        other = child.work("local", "bob", ["p/c"], version=fork.revision)
+        self.assertEqual([h.key for h in db.suggest("p/next")], ["p/a", "p/b"])
+        self.assertEqual(child.suggest("p/new")[0].key, "p/c")
+        writer = self.open()
+        writer.work("main", "carol", ["p/b"], version=2)
+        self.assertEqual(db.suggest("p/next")[0].key, "p/b")
+        writer.write("drop", [Entry("p/b", erase=True)])
+        self.assertEqual([h.key for h in db.suggest("p/new")], ["p/a"])
+        self.assertEqual([h.key for h in db.suggest("p/new", at=other.revision)], ["p/a", "p/b"])
+        self.assertEqual([h.key for h in db.suggest("p/next")], ["p/a"])
+
     def test_work_matches_independent_history_scan(self):
         rng = random.Random(139)
         keys = [f"{i%3}/{i%7}/{i}" for i in range(48)]
@@ -537,6 +629,39 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(changes["plan"].causes[0].now.text, "Rome")
         with self.assertRaisesRegex(ValueError, "reused"):
             s.write("save", [Entry("plan", "different")])
+
+    def test_replay_indirect_removal_of_watched_dependent(self):
+        s = self.store
+        source = s.write("seed", [Entry("source", "old")]).ids[0]
+        derived = s.write("derived", [Entry("plan", "old plan", [source])])
+        keys = ["plan"] + [f"missing/{i}" for i in range(64)]
+        s.observe("read", "reader", keys, version=derived.revision)
+        self.assertTrue(s.index())
+        edit = s.write("other", [Entry("other", "unrelated")])
+        s.observe("again", "reader", ["plan"], version=edit.revision)
+        # Only the dependent is watched. The source edit alone cannot trigger the check.
+        change = s.write("edit", [Entry("source", "new")])
+        self.assertEqual([c.key for c in s.sync("reader").pending], ["plan"])
+        s.acknowledge("accept", "reader", version=change.revision)
+        for db in (s, self.open()):
+            self.assertFalse(db.sync("reader").pending)
+            self.assertFalse(db.get("plan").id)
+            db.verify()
+
+    def test_replay_creation_of_watched_missing_key(self):
+        s = self.store
+        keys = [f"missing/{i}" for i in range(64)]
+        s.observe("read", "reader", keys, version=0)
+        self.assertTrue(s.index())
+        edit = s.write("other", [Entry("other", "unrelated")])
+        s.observe("again", "reader", ["missing/0"], version=edit.revision)
+        change = s.write("create", [Entry("missing/63", "found")])
+        self.assertEqual([c.key for c in s.sync("reader").pending], ["missing/63"])
+        s.acknowledge("accept", "reader", version=change.revision)
+        for db in (s, self.open()):
+            self.assertFalse(db.sync("reader").pending)
+            self.assertEqual(db.get("missing/63").text, "found")
+            db.verify()
 
     def test_publish_can_invalidate_observations_at_equal_receipt(self):
         s = self.store
@@ -761,6 +886,35 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(reopened.checkpoint(), 137)
         self.assertEqual(first.get("2").id, self.open().get("2").id)
 
+    def test_small_checkpoint_after_large_prefix(self):
+        writer = self.store
+        old = writer.write("seed", [Entry(str(i), f"shared seed{i}", vector=[1, 2])
+                                    for i in range(512)]).revision
+        self.assertEqual(writer.checkpoint(), 512)
+        writer.index()
+        stale = self.open()
+        writer.write("update", [Entry("0", "shared shared 東京駅", vector=[3, 1]),
+                                Entry("new", "東京駅 change", vector=[1, 4])])
+
+        def hits(store):
+            return [[(r.id, r.score) for r in store.search(query, at=at, vector=vector)]
+                    for query, at, vector in [("seed0", old, []), ("shared", 0, []),
+                                              ("東京駅", 0, []), ("", 0, [3, 1])]]
+
+        expected = hits(writer)
+        boundary = self.path.stat().st_size
+        self.assertEqual(stale.checkpoint(), 2)
+        self.assertEqual(writer.checkpoint(), 0)
+        frame = self.path.read_bytes()
+        # Replay without the side index, including interrupted checkpoint writes.
+        other = self.path.with_name("copy.agent")
+        for cut in (len(frame), boundary + 1, (boundary + len(frame)) // 2, len(frame) - 1):
+            other.write_bytes(frame[:cut])
+            with AgentStore(other) as store:
+                self.assertEqual(hits(store), expected)
+                self.assertEqual(store.checkpoint(), 0 if cut == len(frame) else 2)
+                store.verify()
+
     def test_branch_conflicts_and_multiple_hops(self):
         s = self.store
         a = s.write("a", [Entry("a", "a")]).ids[0]
@@ -803,6 +957,26 @@ class StoreTests(unittest.TestCase):
         delta = self.open().sync("agent").pending[0]
         self.assertEqual(delta.now.id, 0)
         self.assertEqual([(c.before, c.now.key, c.now.id) for c in delta.causes], [(root, "a", 0)])
+
+    def test_historical_membership_across_fork_and_merge(self):
+        s = self.store
+        s.write("seed", [Entry("a", "first"), Entry("stable", "unchanged")])
+        s.write("derive", [Entry("b", "old", inputs=[s.get("a").id])])
+        start = s.fork("fork", "child").revision
+        child = self.open("child")
+        erased = child.write("erase", [Entry("a", erase=True)]).revision
+        child.write("reuse", [Entry("a", "second")])
+        child.write("derive-again", [Entry("b", "new", inputs=[child.get("a").id])])
+        s.merge("merge", "child")
+        s.index()
+        for db in (child, self.open("child")):
+            self.assertEqual(db.get("stable", at=start).text, "unchanged")
+            self.assertEqual(db.get("b", at=start).text, "old")
+            self.assertEqual(db.get("a", at=erased).id, 0)
+            self.assertEqual(db.get("b", at=erased).id, 0)
+            self.assertEqual(db.get("b").text, "new")
+        self.assertEqual(s.get("b", at=erased).text, "old")
+        self.assertEqual(s.get("b").text, "new")
 
     def test_random_history(self):
         rng = random.Random(808)
@@ -1752,6 +1926,33 @@ class ImageTests(unittest.TestCase):
             self.assertEqual([(r.id, r.score) for r in db.search("fact 7", k=50)], before)
         # Bodies stay in the journal. The index holds keys, words and offsets.
         self.assertNotIn(b"fact 123", self.image.read_bytes())
+
+    def test_bulk_replay_indexes_only_the_uncovered_records(self):
+        # Few revisions can still mean a large replay. A tiny tail should
+        # neither rewrite the image nor hide a newer version of a record.
+        count = 16 * 1024
+        with AgentStore(self.path) as db:
+            for start in range(0, count - 1, 1024):
+                db.write(str(start), [Entry(f"k{i}", f"fact {i}")
+                                      for i in range(start, min(start + 1024, count - 1))])
+        with AgentStore(self.path) as db:
+            self.assertFalse(self.image.exists())
+            db.write("boundary", [Entry("last", "final record")])
+        with AgentStore(self.path) as db:
+            self.assertEqual(self.image.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(db.browse(limit=1)[1], count)
+            self.assertEqual(db.get("last").text, "final record")
+            db.write("correct", [Entry("k0", "updated")])
+        with self.image.open("rb") as original, AgentStore(self.path) as db:
+            self.assertTrue(os.path.samestat(os.fstat(original.fileno()), self.image.stat()))
+            self.assertEqual(db.get("k0").text, "updated")
+            self.assertEqual(db.get("k0", at=1).text, "fact 0")
+        self.image.write_bytes(b"truncated")
+        with AgentStore(self.path) as db:
+            self.assertGreater(self.image.stat().st_size, len(b"truncated"))
+            self.assertEqual(db.get("k0").text, "updated")
+            self.assertEqual(db.browse(limit=1)[1], count)
+            db.verify()
 
     def test_every_damaged_index_is_refused_or_harmless(self):
         self.populate()

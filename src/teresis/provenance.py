@@ -244,13 +244,13 @@ def needs_review(kind: str, meta: Any, source: str | None) -> bool:
     return effective_origin(meta, source, kind) == AUTO_CANDIDATE and not is_promoted(meta)
 
 
-def injectable(kind: str, content: str, meta: Any, source: str | None) -> tuple[bool, str]:
+def injectable(kind: str, content: str, meta: Any, source: str | None, *, full: bool = False) -> tuple[bool, str]:
     """May this row be put in a prompt as a standing fact? Applies to promoted rows too."""
     if is_candidate(kind) or (requires_review(meta, source) and not local_review(meta)):
         return False, "candidate"
     m = _as_meta(meta)
     lesson = _lessons.fields(kind, m)
-    if _threats.first_threat(content or "", full=bool(m.get("capture_id"))):
+    if _threats.first_threat(content or "", full=full or bool(m.get("capture_id"))):
         return False, "threat"
     if lesson and any(
             _threats.first_threat(value) or structural_injected(value) or wrapper_shaped(value)

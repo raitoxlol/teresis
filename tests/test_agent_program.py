@@ -272,6 +272,59 @@ class AgentProgram(unittest.TestCase):
         self.assertIn("valid Unicode", replies[3]["result"]["content"][0]["text"])
         self.assertEqual(replies[-1]["result"], {})
 
+    def test_verify_replays_existing_journal_without_writing(self):
+        path = Path(self.mine)
+        index = Path(self.mine + "-index")
+        with AgentStore(path) as store:
+            store.write("seed", [_entry("day", "Friday")])
+            store.write("edit", [_entry("day", "Saturday")])
+            store.checkpoint()
+            self.assertTrue(store.index())
+
+        def verify():
+            return subprocess.run([PROGRAM, "verify", "--db", path], capture_output=True, timeout=10)
+
+        good = path.read_bytes()
+        cached = index.read_bytes()
+        path.chmod(0o400)
+        try:
+            done = verify()
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertEqual(json.loads(done.stdout), {"verified": True, "revision": 3})
+        finally:
+            path.chmod(0o600)
+        self.assertEqual(path.read_bytes(), good)
+        # A valid derived index must not mask a changed byte in an old record.
+        for damaged in (good.replace(b"Friday", b"Sunday", 1), good[:-1], good + b"x", b""):
+            self.assertNotEqual(damaged, good)
+            path.write_bytes(damaged)
+            done = verify()
+            self.assertEqual(done.returncode, 1, done.stderr)
+            self.assertEqual(done.stdout, b"")
+            self.assertEqual(path.read_bytes(), damaged)
+            self.assertEqual(index.read_bytes(), cached)
+
+        path.write_bytes(good)
+        with AgentStore(path) as store:
+            store.compact(keep_revisions=1)
+        compacted = path.read_bytes()
+        self.assertEqual(verify().returncode, 0)
+        self.assertEqual(path.read_bytes(), compacted)
+        self.assertFalse(index.exists())
+
+    def test_verify_refuses_missing_files_and_links(self):
+        path = Path(self.mine)
+        with AgentStore(self.theirs) as store:
+            store.write("seed", [_entry("k", "test")])
+        for link in (False, True):
+            if link:
+                path.symlink_to(self.theirs)
+            done = subprocess.run([PROGRAM, "verify", "--db", path], capture_output=True, timeout=10)
+            self.assertEqual(done.returncode, 1, done.stderr)
+            self.assertEqual(path.exists(), link)
+            self.assertEqual(path.is_symlink(), link)
+            self.assertFalse(Path(self.mine + "-index").exists())
+
     def test_command_line(self):
         def run(*args):
             done = subprocess.run([PROGRAM, *args], input=b"", capture_output=True, timeout=60, cwd=self.folder.name)
@@ -282,7 +335,8 @@ class AgentProgram(unittest.TestCase):
         self.assertEqual(run("--version"), (0, f"teresis-agent {__version__}\n", ""))
         self.assertEqual(run("--help")[0], 0)
         for bad in ([], ["--db", "x.agent"], ["--db"], ["--db=x.agent", "--session=s", "--fast"], ["--nope"],
-                    ["--db=x.agent", "--session=s", "--session=t"], ["compact", "--db=x.agent"]):
+                    ["--db=x.agent", "--session=s", "--session=t"], ["compact", "--db=x.agent"],
+                    ["verify"], ["verify", "--db=x.agent", "--session=s"]):
             self.assertEqual(run(*bad)[0], 2, bad)
         for bad in (["--db=x.db", "--session=s"], ["--db=x.agent", "--session= "], ["--db=x.agent", "--session=s", "--models=none"],
                     ["compact", "--db=x.agent", "--keep-revisions=1"], ["compact", "--db=x.agent", "--keep-revisions=0"]):

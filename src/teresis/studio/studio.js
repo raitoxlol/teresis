@@ -40,9 +40,21 @@ const headings = {
   conflicts: "Possible <em>conflicts</em>", blocks: "Core <em>blocks</em>", graph: "Memory <em>graph</em>",
   sessions: "Past <em>sessions</em>",
 };
-const state = {view: "resume", scope: "", query: "", kind: "", offset: 0, mark: "", active: true};
+const journal = document.body.dataset.journal === "true";
+const state = {view: journal ? "browse" : "resume", scope: journal ? "global" : "", query: "", kind: "", offset: 0, mark: "", active: true};
 const pageSize = 20;
 let scopes = [], stats, pendingRead, pendingLogin, refreshId = 0, toastTimer;
+
+if (journal) {
+  $(".scope-picker").hidden = true;
+  document.querySelectorAll("nav button").forEach(button => {
+    button.hidden = !["browse", "recall"].includes(button.dataset.view);
+    button.removeAttribute("aria-current");
+  });
+  $('nav [data-view="browse"]').setAttribute("aria-current", "page");
+  $("nav p:last-of-type").hidden = true;
+  $("#heading").innerHTML = headings.browse;
+}
 
 function toast(message) {
   clearTimeout(toastTimer);
@@ -86,7 +98,11 @@ async function api(path, {body, signal} = {}) {
     response = await send(next);
     if (response.status !== 401) sessionStorage.setItem("teresis_token", next);
   }
-  if (!response.ok) throw new Error((await response.json().catch(() => ({}))).error || response.statusText);
+  if (!response.ok) {
+    const error = new Error((await response.json().catch(() => ({}))).error || response.statusText);
+    error.status = response.status;
+    throw error;
+  }
   return response.json();
 }
 const post = (path, body) => api(path, {body});
@@ -103,6 +119,7 @@ function canResume(name) {
 
 let renderedScopes, renderedScope;
 function scopeOptions() {
+  if (journal) return;
   if (!state.scope && state.view === "resume") {
     state.scope = scopes.find(s => s.resumable !== false)?.scope || scopes[0]?.scope || "global";
   }
@@ -149,7 +166,8 @@ async function refresh() {
     const [info, choices] = await Promise.all([api("stats"), api("scopes")]);
     if (id !== refreshId) return;
     stats = info;
-    $("#demo").hidden = !stats.demo;
+    $("#demo").hidden = !stats.demo && !journal;
+    if (journal) $("#demo").textContent = `Native journal · ${stats.journal}`;
     if (state.scope && !canResume(state.scope) && !choices.some(s => s.scope === state.scope)) {
       choices.push({scope: state.scope, n: 0, resumable: false});
     }
@@ -157,7 +175,7 @@ async function refresh() {
     $("#ver").textContent = `${stats.active} active · v${stats.version}`;
     $("#reviewCount").hidden = !stats.review;
     $("#reviewCount").textContent = stats.review;
-    $("#database").textContent = stats.demo ? "Practice database" : "Local database";
+    $("#database").textContent = journal ? "Native journal" : stats.demo ? "Practice database" : "Local database";
     scopeOptions();
     await load();
   } catch (err) {
@@ -259,7 +277,7 @@ document.addEventListener("keydown", e => {
   }
   if (e.key === "/" && !e.altKey && !e.metaKey && !e.ctrlKey && !e.target.matches("input, textarea, select")) {
     e.preventDefault();
-    if (!$("#q")) navigate("ask");
+    if (!$("#q")) navigate(journal ? "recall" : "ask");
     $("#q").focus();
   }
 });

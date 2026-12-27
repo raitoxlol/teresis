@@ -218,11 +218,13 @@ class Journal {
     }
 
 public:
-    explicit Journal(const std::string& path)
+    explicit Journal(const std::string& path, bool read_only = false)
         : path_(std::filesystem::absolute(path).string()),
-          file_(open(path_.c_str(), O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0600)) {
-        auto lock = lease(true);
+          file_(open(path_.c_str(), (read_only ? O_RDONLY | O_NONBLOCK : O_CREAT | O_RDWR)
+                                    | O_CLOEXEC | O_NOFOLLOW, 0600)) {
+        auto lock = lease(!read_only);
         if (!size()) {
+            if (read_only) corrupt();
             write_all(file_.fd, magic, 0);
             syscheck(fsync(file_.fd));
             auto pos = path.rfind('/');

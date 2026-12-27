@@ -139,6 +139,19 @@ class ModelTests(unittest.TestCase):
         self.assertEqual(tokens("the" * 40), [1])
         self.assertEqual(tokens(""), [])
 
+    def test_longest_wordpieces_with_nearby_vocabulary_entries(self):
+        write_model(self.root, scoring=False)
+        words = WORDS.copy()
+        words[8:13] = ["portsea", "##sea", "##ss", "##", "##ß"]
+        (self.root / "vocab.txt").write_text("\n".join(words) + "\n", encoding="utf-8")
+        tokens = AgentModel(str(self.root)).tokens
+        # Both portsea and ##sea sort before the requested text but neither fits.
+        self.assertEqual(tokens("portsss"), [5, words.index("##ss"), 7])
+        self.assertEqual(tokens("portßs"), [5, words.index("##ß"), 7])
+        self.assertEqual(tokens("the portssx blue"), [4, 1, 13])
+        self.assertEqual(tokens("port" + "s" * 96), [5] + [words.index("##ss")] * 48)
+        self.assertEqual(tokens("port" + "s" * 97), [1])
+
     def test_matches_a_plain_implementation(self):
         for pad in (0, 1):
             with self.subTest(header_padding=pad):
