@@ -35,7 +35,35 @@ def exercise_hermes(phase):
     try:
         assert provider._store.native_journal
         assert provider._store.path == Path.cwd() / "teresis" / "memory.agent"
-        if phase == "create":
+        if phase == "mirror":
+            from tools.memory_tool import MemoryStore, memory_tool
+
+            builtin = MemoryStore()
+            builtin.load_from_disk()
+
+            def commit(**args):
+                result = memory_tool(store=builtin, **args)
+                assert json.loads(result)["success"], result
+                manager.notify_memory_tool_write(result, args)
+                return result, args
+
+            commit(action="add", content=FIRST)
+            correction = commit(action="replace", old_text=FIRST, content=SECOND)
+            assert provider._store.browse()[0][0].text == SECOND
+            deletion = commit(action="remove", old_text=SECOND)
+            assert provider._store.browse()[1] == 0
+            commit(action="add", content=FIRST)
+            current = provider._store.browse()[0][0]
+            manager.notify_memory_tool_write(*correction)
+            assert provider._store.browse()[0][0].id == current.id
+            commit(action="replace", old_text=FIRST, content=SECOND)
+            manager.notify_memory_tool_write(*deletion)
+            assert provider._store.browse()[0][0].text == SECOND
+            commit(operations=[{"action": "replace", "old_text": SECOND, "content": FIRST},
+                               {"action": "replace", "old_text": FIRST, "content": THIRD}])
+            rows, total = provider._store.browse()
+            assert total == 1 and rows[0].text == THIRD
+        elif phase == "create":
             call("memory_remember", key="lantern", content=FIRST)
         else:
             rows = call("memory_recall", query="lantern")["memories"]
@@ -49,14 +77,12 @@ def exercise_hermes(phase):
 
 @unittest.skipUnless(os.environ.get("HERMES_NATIVE_SOURCE"), "requires a Hermes checkout")
 class HermesStudioNativeTests(unittest.TestCase):
-    def test_restarted_hermes_edits_studio_revision_and_rejects_stale_save(self):
+    def _profile(self):
         # Only the Studio process imports teresis directly. The Hermes subprocess
         # discovers the copied directory plugin under its own package name.
         if find_spec("teresis._mmap_native") is None:
             self.skipTest("native extension required")
         from teresis.hermes_setup import install
-        from teresis.journal_memory import JournalMemory
-        from teresis.ui import make_handler
 
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -75,6 +101,17 @@ class HermesStudioNativeTests(unittest.TestCase):
                                     capture_output=True, text=True, timeout=30)
             self.assertEqual(result.returncode, 0, f"{phase}: {result.stdout}\n{result.stderr}")
 
+        return home, journal, hermes
+
+    def test_builtin_memory_delayed_events_and_batches(self):
+        _, _, hermes = self._profile()
+        hermes("mirror")
+
+    def test_restarted_hermes_edits_studio_revision_and_rejects_stale_save(self):
+        from teresis.journal_memory import JournalMemory
+        from teresis.ui import make_handler
+
+        home, journal, hermes = self._profile()
         hermes("create")
         self.assertTrue(journal.is_file())
         self.assertFalse(journal.read_bytes().startswith(b"SQLite format 3"))

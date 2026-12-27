@@ -315,6 +315,98 @@ class NativeToolsTests(unittest.TestCase):
             self.assertEqual(guarded.call_count, 3)
             self.assertEqual(other.browse()[1], 3)
 
+    def test_mirror_exhaustion_preserves_only_original_until_manual_retry(self):
+        self._race_correction(start_with_copy=False)
+
+    def test_mirror_exhaustion_preserves_competing_copy_until_manual_retry(self):
+        self._race_correction(start_with_copy=True)
+
+    def test_delayed_correction_stops_when_original_readded_on_conflict_31(self):
+        self._race_correction(start_with_copy=True, readd=True)
+
+    def _race_correction(self, *, start_with_copy, readd=False):
+        from teresis.agent_store import AgentStore
+        from teresis.journal_memory import JournalConflict
+
+        old, new = "Private desk in Kyoto", "Private desk in Tokyo"
+        prefix = "@hermes/memory/"
+        store = self.provider._store
+        write = self.provider.on_memory_write
+        write("add", "memory", old)
+        original = store.find_exact(prefix, old)[1]
+        copy_key = prefix + "competing"
+        replace = store.replace
+        conflicts = []
+
+        def correct():
+            write("replace", "memory", new, {"previous_content": old})
+
+        with AgentStore(store.path) as other:
+            copy_id = other.replace(copy_key, new, expected_id=0) if start_with_copy else 0
+            old_id = original.id
+
+            def race(key, text, **guards):
+                nonlocal copy_id, old_id
+                self.assertEqual((key, guards["expected_id"]), (original.key, original.id))
+                self.assertEqual(guards["match"], (prefix, new, copy_id))
+                self.assertEqual(text, None if copy_id else new)
+                # Invalidate the exact lookup after every read, before the real commit.
+                copy_id = other.replace(copy_key, None if copy_id else new, expected_id=copy_id)
+                if readd and len(conflicts) == 30:
+                    other.replace(key, None, expected_id=old_id)
+                    old_id = other.replace(key, old, expected_id=0)
+                    self.assertNotEqual(old_id, original.id)
+                try:
+                    return replace(key, text, **guards)
+                except JournalConflict as exc:
+                    conflicts.append(str(exc))
+                    raise
+
+            logs = self.assertNoLogs if readd else self.assertLogs
+            with patch.object(store, "replace", side_effect=race) as guarded, logs(
+                "teresis.hermes", level="WARNING"
+            ) as captured:
+                correct()
+            attempts = 31 if readd else 32
+            self.assertEqual(guarded.call_count, attempts)
+            self.assertEqual(len(conflicts), attempts)
+            if not readd:
+                self.assertEqual(captured.output, [
+                    "WARNING:teresis.hermes:Teresis memory mirror skipped after concurrent edits"
+                ])
+                self.assertIsNone(captured.records[0].exc_info)
+                self.assertFalse(captured.records[0].args)
+
+        def check(expected):
+            rows, total = self.provider._store.browse()
+            self.assertEqual(total, len(expected))
+            self.assertCountEqual([(r.key, r.id, r.text) for r in rows], expected)
+
+        def reopen():
+            self.provider.shutdown()
+            self.provider.initialize("fresh", agent_identity="work", hermes_home=self.home)
+
+        expected = [(original.key, old_id, old)]
+        if copy_id:
+            expected.append((copy_key, copy_id, new))
+        check(expected)
+        reopen()
+        check(expected)  # Opening the journal does not replay a skipped event.
+        if readd:
+            return
+
+        correct()  # Explicit redelivery with the original still current.
+        if copy_id:
+            recovered = [(copy_key, copy_id, new)]
+        else:
+            updated = self.provider._store.find_exact(prefix, new)[1]
+            self.assertNotEqual(updated.id, old_id)
+            recovered = [(original.key, updated.id, new)]
+        check(recovered)
+        correct()  # A delayed repeat after recovery has no old row to correct.
+        reopen()
+        check(recovered)
+
     def test_concurrent_duplicate_disappears_before_correction(self):
         store = self.provider._store
         write = self.provider.on_memory_write
@@ -403,3 +495,112 @@ p.shutdown()
         result = subprocess.run([sys.executable, "-c", code], cwd=self.home, env=env, text=True,
                                 capture_output=True, timeout=20)
         self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_reopen_only_recovers_a_confirmed_hermes_correction(self):
+        from teresis.journal_memory import JournalConflict
+
+        old, new = "Kyoto desk", "Osaka desk"
+        folder = self.home / "memories"
+        folder.mkdir(mode=0o700)
+        source = folder / "MEMORY.md"
+        (folder / "MEMORY.md.lock").touch(mode=0o600)
+        source.write_text(old)
+        write = self.provider.on_memory_write
+        write("add", "memory", old)
+        source.write_text(new + "\n§\nUnrelated private note")
+        with patch.object(self.provider._store, "replace", side_effect=JournalConflict) as save, \
+                self.assertLogs("teresis.hermes", level="WARNING"):
+            write("replace", "memory", new, {"previous_content": old})
+        self.assertEqual(save.call_count, 32)
+        self.provider.initialize("reader", agent_context="subagent", hermes_home=self.home)
+        self.assertEqual(self.provider._store.browse()[0][0].text, old)
+        self.provider.initialize("writer", hermes_home=self.home)
+        rows, total = self.provider._store.browse()
+        self.assertEqual(total, 1)
+        self.assertEqual(rows[0].text, new)
+        self.provider.initialize("again", hermes_home=self.home)
+        self.assertEqual(self.provider._store.browse()[0][0].id, rows[0].id)
+
+    def test_mirror_ignores_delayed_write_and_remove_after_identical_readd(self):
+        old, new = "Kyoto desk", "Osaka desk"
+        folder = self.home / "memories"
+        folder.mkdir(mode=0o700)
+        (folder / "MEMORY.md.lock").touch(mode=0o600)
+        source = folder / "MEMORY.md"
+        source.write_text(old)
+        write = self.provider.on_memory_write
+        write("add", "memory", old)
+        source.write_text("")
+        write("remove", "memory", old)
+        source.write_text(old)
+        write("add", "memory", old)
+        row = self.provider._store.browse()[0][0]
+        self.provider.initialize("fresh", hermes_home=self.home)
+        write("replace", "memory", new, {"previous_content": old})
+        write("remove", "memory", old)
+        self.assertEqual(self.provider._store.browse()[0][0].id, row.id)
+        source.write_text(new)
+        write("replace", "memory", new, {"previous_content": old})
+        self.assertEqual(self.provider._store.browse()[0][0].text, new)
+
+    def test_exhausted_callback_cannot_correct_a_different_record_on_retry(self):
+        from teresis.journal_memory import JournalConflict
+
+        write = self.provider.on_memory_write
+        old, new = "Kyoto desk", "Osaka desk"
+        write("add", "memory", old)
+        with patch.object(self.provider._store, "replace", side_effect=JournalConflict), \
+                self.assertLogs("teresis.hermes", level="WARNING"):
+            write("replace", "memory", new, {"previous_content": old})
+        write("remove", "memory", old)
+        write("add", "memory", old)
+        record_id = self.provider._store.browse()[0][0].id
+        self.provider.initialize("fresh", hermes_home=self.home)
+        write("replace", "memory", new, {"previous_content": old})
+        self.assertEqual(self.provider._store.browse()[0][0].id, record_id)
+
+    def test_recovery_uses_latest_source_after_another_edit_or_readd(self):
+        from teresis.journal_memory import JournalConflict
+
+        folder = self.home / "memories"
+        folder.mkdir(mode=0o700)
+        source = folder / "USER.md"
+        (folder / "USER.md.lock").touch(mode=0o600)
+        write = self.provider.on_memory_write
+        for readd in (False, True):
+            old, new, last = [f"{place} office {readd}" for place in ("Kyoto", "Osaka", "Tokyo")]
+            source.write_text(old)
+            write("add", "user", old)
+            source.write_text(new)
+            with patch.object(self.provider._store, "replace", side_effect=JournalConflict), \
+                    self.assertLogs("teresis.hermes", level="WARNING"):
+                write("replace", "user", new, {"previous_content": old})
+            if readd:
+                source.write_text(new + "\n§\n" + old)
+                write("add", "user", old)
+            else:
+                source.write_text(last)
+                write("replace", "user", last, {"previous_content": new})
+            self.provider.initialize("fresh", hermes_home=self.home)
+            records = {r.text for r in self.provider._store.browse()[0]}
+            self.assertEqual(records & {old, new, last}, {old, new} if readd else {last})
+
+    def test_mirror_rejects_untrusted_profile_source_and_preserves_paragraphs(self):
+        write = self.provider.on_memory_write
+        with self.assertLogs("teresis.hermes", level="WARNING"):
+            write("add", "memory", "Kyoto office", {"tool_name": "memory"})
+        self.assertEqual(self.provider._store.browse()[1], 0)
+        folder = self.home / "memories"
+        folder.mkdir(mode=0o700)
+        source = folder / "MEMORY.md"
+        (folder / "MEMORY.md.lock").touch(mode=0o600)
+        other = self.home / "outside"
+        other.write_text("Kyoto office")
+        source.symlink_to(other)
+        with self.assertLogs("teresis.hermes", level="WARNING"):
+            write("add", "memory", "Kyoto office")
+        self.assertEqual(self.provider._store.browse()[1], 0)
+        source.unlink()
+        source.write_bytes(b"Kyoto office\r\n\r\nSecond floor")
+        write("add", "memory", "Kyoto office\r\n\r\nSecond floor")
+        self.assertEqual(self.provider._store.browse()[0][0].text, "Kyoto office\n\nSecond floor")

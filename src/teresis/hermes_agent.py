@@ -8,7 +8,6 @@ import os
 import stat
 from importlib.util import find_spec
 from pathlib import Path
-from uuid import uuid4
 
 from .hermes import _Base, _RecallStatus
 from .hermes_setup import DEFAULTS, config_schema, _profile_db_path, profile_db_path, resolve_hermes_home
@@ -122,6 +121,12 @@ class JournalProvider(_Base):
         if not self._write_enabled and not path.exists():
             return
         self._store = JournalMemory(path)
+        if self._write_enabled:
+            from .hermes_mirror import recover
+            try:
+                recover(self._store, home)
+            except (OSError, ValueError):
+                log.warning("Teresis could not check pending memory updates")
 
     def shutdown(self):
         if self._store is not None:
@@ -246,43 +251,13 @@ class JournalProvider(_Base):
             return
         if action != "remove" and (not isinstance(content, str) or not content):
             return
-        prefix = _MIRROR + target + "/"
-        original_id = None
-        # Hermes reports the previous whole entry after its own commit. Match it
-        # exactly, including the target, and guard absence across *all* keys.
-        # Two providers can otherwise create duplicates under different UUIDs.
-        # Recheck the particular lookup under the writer lock if the head
-        # advanced. Only competing edits to the same facts need a retry.
-        for _ in range(32):
-            try:
-                head, row = store.find_exact(prefix, previous)
-                if action == "add":
-                    if row is None:
-                        store.replace(prefix + uuid4().hex, content, expected_id=0, expected_head=head,
-                                      match=(prefix, content, 0))
-                    return
-                if row is None or (original_id is not None and row.id != original_id):
-                    return  # Never apply a delayed correction to a re-added entry.
-                original_id = row.id
-                if action == "remove":
-                    store.replace(row.key, None, expected_id=row.id)
-                    return
-                if content == previous:
-                    return
-                # The old row's ID guards the correction. If a separate copy of
-                # the new text exists, erase the old row only while that copy
-                # remains live. These two reads need not share a revision.
-                current, duplicate = store.find_exact(prefix, content)
-                replacement = None if duplicate else content
-                store.replace(row.key, replacement, expected_id=row.id, expected_head=current,
-                              match=(prefix, content, duplicate.id if duplicate else 0))
-                return
-            except JournalConflict:
-                continue
-            except (OSError, RuntimeError, ValueError):
-                log.debug("Teresis memory mirror skipped")
-                return
-        log.warning("Teresis memory mirror skipped after concurrent edits")
+        from .hermes_mirror import mirror
+        try:
+            builtin = isinstance(metadata, dict) and metadata.get("tool_name") == "memory"
+            mirror(store, self._home, target, None if action == "add" else previous,
+                   None if action == "remove" else content, require_source=builtin)
+        except (OSError, RuntimeError, ValueError):
+            log.warning("Teresis could not mirror a memory update")
 
     def backup_paths(self):
         home = self._home or resolve_hermes_home()
