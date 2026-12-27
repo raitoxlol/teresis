@@ -1,6 +1,6 @@
 # Changelog
 
-## v0.9.0 (unreleased)
+## [v0.9.0](https://github.com/raitoxlol/teresis/releases/tag/v0.9.0) (2026-12-27)
 
 Existing installations keep using SQLite. No migration is required.
 
