@@ -98,8 +98,26 @@ body comparison. Disk flush latency varies. In separate 10,000-note trials,
 a new entry took 70–84 ms on the candidate. These timings precede the
 follow-up contention fix. After unrelated writes the mirror now rechecks
 the specific match under the writer lock. If the same facts keep changing,
-the hook warns and skips the update after 32 conflicts. It has no retry
-queue after the hook returns.
+the hook warns after 32 conflicts. A writable Hermes session can now
+[recover the pending change](../docs/agent-engine.md#recover-a-missed-hermes-update)
+using current profile data.
+
+### Opening a bulk journal
+
+On Linux x86-64 in Boat, we timed Hermes `MemoryManager.initialize_all`
+after resolving the copied native plugin, with CPython 3.12.3 on one CPU,
+disk-backed ext4 storage and a warm filesystem cache. We compared
+`e2f4b738` with the same build plus the record-count threshold. Each
+profile opened five times per process in old, new, new, old order. All 40
+opens checked the engine, record count and first prefetch answer.
+
+For 200 batches of 1,000 records, the first open took 846 ms before
+and 1,576 ms after the change. That extra work built a 62.3 MB index
+beside the 23.6 MB journal. Median initialization across the next nine
+opens fell from 665 ms to 6.3 ms. With 20 individual saves, neither
+build created an index and both medians stayed below 0.4 ms.
+These timings cover initialization only. They exclude launching Python
+and generating a response.
 
 ### Cost of separate histories
 

@@ -884,14 +884,39 @@ which are sets of separate documents. To go without it, pass only
   Tail replay takes an exclusive handle lock. Caught-up readers share the
   handle and unchanged bitmap pages, and step aside for a waiting writer.
 
+## Recover a missed Hermes update
+
+Hermes owns the entries in `memories/MEMORY.md` and `memories/USER.md`.
+After a built-in edit, Teresis checks the affected entries under the same
+file lock Hermes uses. This protects a memory you delete and add again
+when an earlier correction arrives late.
+
+After 32 conflicting attempts, Teresis logs a warning and saves a pending
+update in a private `.mirror-*` directory beside the journal. The marker
+holds fingerprints and a record ID. Keep this directory private too.
+Open a new writable Hermes session to retry. Teresis checks the current
+profile files again before changing the mirror. It leaves unrelated entries
+alone. Check the result in Studio against the original Hermes entry.
+
+Keep the original profile available. If the source or lock is unreadable,
+or the source file exceeds 1 MiB, check file ownership, permissions and
+size before retrying. A full disk or 128 pending markers can prevent
+saving another marker. Hosts that supply callbacks without profile files
+cannot recover automatically. A repeated correction can be refused when
+the original record ID changed. Check the original memory before editing
+it again. Never replay a saved correction based only on matching text.
+
 ## Open many sessions at once
 
 Every agent process opens the journal for itself. To keep that cheap the
 engine writes a derived index next to it, named `team.agent-index`. All
 processes map the same file. Opening checks its checksums, matches it to the
-journal and replays only what was added since. The first open that would
-replay more than 256 to 2048 revisions refreshes it. That one open is slower
-than a plain replay. Call `store.index()` to do it at a time you choose.
+journal and replays only what was added since. Teresis refreshes the index
+when replay reaches a threshold of 256 to 2,048 revisions. A bulk import
+can also trigger a refresh after 16,384 new records or one sixteenth of
+the indexed record count, whichever is larger. That open can be slower
+than a plain replay. Call `store.index()` after importing to pay that cost
+before starting a session.
 
 The journal stays the only source of truth. You can delete the index or
 leave it out of a backup. One that is missing, stale, from another file or

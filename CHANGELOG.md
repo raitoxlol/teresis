@@ -13,6 +13,8 @@ Existing installations keep using SQLite. No migration is required.
 - **[Standalone agent migration](docs/agent-engine.md#move-a-project-to-the-standalone-agent).** `teresis agent-migrate` copies one trusted SQLite scope's facts to a new `.agent` journal. Use `--with-history` to include earlier fact versions. Permissions and later edits stay in SQLite. [`teresis-agent verify --db team.agent`](docs/agent-engine.md#run-it-without-python) checks the entire journal, including the final write, without opening a server or rebuilding the index.
 
 ### Changed
+- **Large native journals.** Teresis now builds an index after a large bulk import even when it took only a few writes. The first open can take longer and use more disk space. [Later opens replay less history](bench/native_cutover.md#opening-a-bulk-journal).
+- **Working across sessions.** Agents spend less time reopening sessions and checking unrelated edits. Studio compares repetitive revision histories faster.
 - **Private journal search.** Copy a key from Studio and search for it in Studio, Hermes or `teresis recall` to see the current value first. Repeated reads reuse safety checks for identical content. Hermes checks for duplicates inside the native engine.
 - **Native search and checkpoints.** [Measured results](bench/native_cutover.md) for ambiguous speaker questions, small updates to large journals and partial-word searches with early matches.
 - **Large histories.** Hermes can stop reading once it finds enough live messages. Opening a mixed English and Japanese history takes less work, and recent sessions can be read in activity order.
@@ -21,6 +23,7 @@ Existing installations keep using SQLite. No migration is required.
 - **Experimental Blood agent.** The separate [Blood build](experiments/blood/README.md) adds model-based search and compaction. It replays checkpoints faster. C++ remains the default standalone program and still opens short sessions with an existing index faster in [the Linux comparison](experiments/blood/SESSION_BENCHMARKS.md).
 
 ### Fixed
+- A delayed Hermes correction or removal could overwrite an identical entry added later. Teresis now checks the profile's current memory and [recovers missed updates](docs/agent-engine.md#recover-a-missed-hermes-update) after repeated conflicts.
 - `teresis recall` and `teresis doctor` recognize an existing native workspace without creating an empty SQLite database beside it.
 - Reusing a forgotten key starts a fresh history, including after a branch merge. Private profile copies skip forgotten and expired fact histories and recheck profile permissions before publishing. Studio hides unsafe records without blocking access to other memories.
 - Memory writes and sync preserve changes to signs, numbers and limits. Out-of-order corrections keep both agents' edits.
