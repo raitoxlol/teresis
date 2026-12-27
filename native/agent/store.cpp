@@ -687,21 +687,52 @@ struct Store::Impl {
     // (ack instead refreshes them all). Include the receipt itself because
     // publish may retire watched dependents. The branch log includes those
     // removals, even when their keys weren't named by the writer.
-    bool still_current(const Branch& b, const Session& s) const {
-        if (s.seen.size() < 32 || s.receipt <= b.log[0].revision) return false;
+    std::optional<std::size_t> recent_changes(const Branch& b, const Session& s) const {
+        if (s.seen.size() < 32 || s.receipt <= b.log[0].revision) return {};
         const auto first = b.end(s.receipt - 1);
-        if (b.changes.size() - first >= s.seen.size() / 8) return false;
-        for (auto i = first; i < b.changes.size(); ++i) {
-            const auto it = s.seen.find(std::string(key(b.changes[i] & ~removal)));
-            if (it != s.seen.end() && visible(b, it->first, b.head()) != it->second) return false;
+        if (b.changes.size() - first >= s.seen.size() / 8) return {};
+        return first;
+    }
+    // A live ID belongs to exactly one key. An overwrite or dependency
+    // invalidation removes it from this branch's live view. Check the key
+    // too, including when replaying observations loaded from an index.
+    Id observed_now(const Branch& b, const std::string& name, Id before) const {
+        if (before) {
+            const auto local = ordinal(before);
+            if (local && b.live.contains(local) && key(local) == name) return before;
         }
-        return true;
+        return visible(b, name, b.head());
+    }
+    bool has_pending(const Branch& b, const Session& s, bool appending) const {
+        if (s.known_current(b)) return false;
+        if (appending) {
+            if (auto first = recent_changes(b, s)) {
+                for (auto i = *first; i < b.changes.size(); ++i) {
+                    const auto it = s.seen.find(std::string(key(b.changes[i] & ~removal)));
+                    if (it != s.seen.end() && visible(b, it->first, b.head()) != it->second) return true;
+                }
+                return false;
+            }
+        } else if (replay_unchanged(b, s)) return false;
+        return std::any_of(s.seen.begin(), s.seen.end(), [&](const auto& item) {
+            return observed_now(b, item.first, item.second) != item.second;
+        });
     }
     Status status(const Branch& b, const Session& s) const {
         Status result{b.head(), s.receipt, {}};
-        if (s.known_current(b) || still_current(b, s)) return result;
-        for (const auto& [key, before] : s.seen) {
-            Id now = visible(b, key, b.head());
+        if (s.known_current(b)) return result;
+        // An edit can log both removal and insertion, or touch the same
+        // key repeatedly. Preserve the full scan's unique, sorted output.
+        Keys touched;
+        const auto first = recent_changes(b, s);
+        if (first) {
+            for (auto i = *first; i < b.changes.size(); ++i) {
+                const auto it = s.seen.find(std::string(key(b.changes[i] & ~removal)));
+                if (it != s.seen.end()) touched.insert(*it);
+            }
+        }
+        for (const auto& [key, before] : first ? touched : s.seen) {
+            Id now = observed_now(b, key, before);
             if (now == before) continue;
             Change change{key, before, read(key, now), {}};
             if (before && raw(b, key, b.head()) == before) {
@@ -764,7 +795,20 @@ struct Store::Impl {
             }
             const auto& child = branches.at(c.target);
             require(child.parent == &b && !child.merged, "expected an open child branch");
+            // Compaction can drop a stale record and its dependency edges
+            // while retaining the key. Preserve ordered errors in that case,
+            // and whenever the journal still contains dependencies.
+            // Only sample large branches to bound duplicate checks on success.
+            unsigned probes = 0;
+            if (!floor && head != child.base && adopted.empty() &&
+                (child.keys.size() > 128 || (image && branch_keys(child).size() > 128)) &&
+                (!image || image->rows<Id>(Part::children).empty()))
+                probes = 64;
             each_key(child, [&](const std::string& key, const History& history) {
+                if (probes) {
+                    --probes;
+                    require(raw(b, key, head) == raw(b, key, child.base), "merge conflict");
+                }
                 p.changes.emplace(key, history.back().second);
             });
             for (const auto& [key, id] : p.changes) {
@@ -779,11 +823,7 @@ struct Store::Impl {
             }
             if (watching || guarded || c.op == "ack") {
                 name(c.session);
-                const bool changed = !s.known_current(b) &&
-                    !(appending ? still_current(b, s) : replay_unchanged(b, s)) &&
-                    std::any_of(s.seen.begin(), s.seen.end(), [&](const auto& item) {
-                        return visible(b, item.first, head) != item.second;
-                    });
+                const bool changed = has_pending(b, s, appending);
                 if (c.op == "ack") {
                     require(c.entries.empty() && c.expected == std::max(head, s.receipt) &&
                             changed, "correction changed or already acknowledged");
@@ -891,8 +931,16 @@ struct Store::Impl {
             }
             auto& s = own_session(c.branch, c.session);
             for (const auto& e : c.entries) s.seen[e.key] = visible(b, e.key, b.head());
-            if (c.op == "ack")
-                for (auto& [key, id] : s.seen) id = visible(b, key, b.head());
+            if (c.op == "ack") {
+                if (auto first = recent_changes(b, s)) {
+                    for (auto i = *first; i < b.changes.size(); ++i) {
+                        auto it = s.seen.find(std::string(key(b.changes[i] & ~removal)));
+                        if (it != s.seen.end()) it->second = visible(b, it->first, b.head());
+                    }
+                } else {
+                    for (auto& [key, id] : s.seen) id = observed_now(b, key, id);
+                }
+            }
             s.receipt = seq;
         } else {
             for (std::size_t i = 0; i < c.entries.size(); ++i) {
