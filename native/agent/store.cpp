@@ -1602,8 +1602,12 @@ Store::Store(const std::string& path) {
     // Pay for a new image only when the next session would replay enough to
     // notice. Then drop the replayed copy and share the mapped one.
     const auto covered = impl_->durable - impl_->replayed;
-    const auto limit = std::clamp<Revision>(covered / 16, 256, 2048);
-    if (impl_->replayed < limit || !impl_->save_image()) return;
+    const auto revision_limit = std::clamp<Revision>(covered / 16, 256, 2048);
+    // A bulk import can put thousands of records in each revision. Count
+    // only the unmapped tail and amortize rewriting a large existing image.
+    const auto record_limit = std::max<std::size_t>(16 * 1024, impl_->rows.size() / 16);
+    if (impl_->replayed < revision_limit && impl_->tail.size() < record_limit) return;
+    if (!impl_->save_image()) return;
     impl_ = settle();
 #ifdef __GLIBC__
     malloc_trim(0);

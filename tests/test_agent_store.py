@@ -1927,6 +1927,33 @@ class ImageTests(unittest.TestCase):
         # Bodies stay in the journal. The index holds keys, words and offsets.
         self.assertNotIn(b"fact 123", self.image.read_bytes())
 
+    def test_bulk_replay_indexes_only_the_uncovered_records(self):
+        # Few revisions can still mean a large replay. A tiny tail should
+        # neither rewrite the image nor hide a newer version of a record.
+        count = 16 * 1024
+        with AgentStore(self.path) as db:
+            for start in range(0, count - 1, 1024):
+                db.write(str(start), [Entry(f"k{i}", f"fact {i}")
+                                      for i in range(start, min(start + 1024, count - 1))])
+        with AgentStore(self.path) as db:
+            self.assertFalse(self.image.exists())
+            db.write("boundary", [Entry("last", "final record")])
+        with AgentStore(self.path) as db:
+            self.assertEqual(self.image.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(db.browse(limit=1)[1], count)
+            self.assertEqual(db.get("last").text, "final record")
+            db.write("correct", [Entry("k0", "updated")])
+        with self.image.open("rb") as original, AgentStore(self.path) as db:
+            self.assertTrue(os.path.samestat(os.fstat(original.fileno()), self.image.stat()))
+            self.assertEqual(db.get("k0").text, "updated")
+            self.assertEqual(db.get("k0", at=1).text, "fact 0")
+        self.image.write_bytes(b"truncated")
+        with AgentStore(self.path) as db:
+            self.assertGreater(self.image.stat().st_size, len(b"truncated"))
+            self.assertEqual(db.get("k0").text, "updated")
+            self.assertEqual(db.browse(limit=1)[1], count)
+            db.verify()
+
     def test_every_damaged_index_is_refused_or_harmless(self):
         self.populate()
         good = self.image.read_bytes()
