@@ -76,8 +76,8 @@ export const ANSWERS: AnswerPageData[] = [
     ],
     related: [
       {label: 'Hermes marketplace entry and version', href: 'https://hermesagent.com/marketplace/teresis'},
-      {label: 'Share local memory with Claude Code and Codex', href: 'claude-code-codex-shared-memory'},
-      {label: 'Correct a fact and keep its history', href: 'stop-stale-facts'},
+      {label: 'Share local memory with Claude Code and Codex', href: GUIDES.shared.slug},
+      {label: 'Correct a fact and keep its history', href: GUIDES.corrections.slug},
       {label: 'Compare local memory options', href: 'compare'},
     ],
   },
@@ -130,9 +130,10 @@ export const ANSWERS: AnswerPageData[] = [
       'Editing an existing Codex TOML configuration needs Python 3.11 or later, or \`tomli\` on Python 3.10. For separate laptops, use \`teresis sync\` with storage you control.',
     ],
     related: [
-      {label: 'Sync memory between two computers', href: 'sync-agent-memory-between-computers'},
-      {label: 'Hermes memory and privacy settings', href: 'hermes-agent-memory'},
-      {label: 'Correct an old decision without losing it', href: 'stop-stale-facts'},
+      {label: 'Keep client projects separate', href: GUIDES.projects.slug},
+      {label: 'Sync memory between two computers', href: GUIDES.sync.slug},
+      {label: 'Hermes memory and privacy settings', href: GUIDES.hermes.slug},
+      {label: 'Correct an old decision without losing it', href: GUIDES.corrections.slug},
       {label: 'Compare MCP memory options', href: 'compare#local'},
       {label: 'Set up custom scopes and MCP clients', href: `${GUIDE}#mcp-claude-code-codex-cursor-omp-`},
     ],
@@ -176,7 +177,7 @@ export const ANSWERS: AnswerPageData[] = [
     ],
     related: [
       {label: 'claude-mem on GitHub', href: 'https://github.com/thedotmack/claude-mem'},
-      {label: 'Share memory between Claude Code and Codex', href: 'claude-code-codex-shared-memory'},
+      {label: 'Share memory between Claude Code and Codex', href: GUIDES.shared.slug},
       {label: 'Compare other memory options', href: 'compare'},
     ],
   },
@@ -246,8 +247,8 @@ teresis history --db "$db" -s project/atlas --key atlas.deploy_day`,
       'Misses in the corrections sets are changes stated with no cue. No look-alike fact about a different subject was merged in any set.',
     ],
     related: [
-      {label: 'Make Claude Code and Codex remember the same facts', href: 'claude-code-codex-shared-memory'},
-      {label: 'Agent memory with no LLM call on write', href: 'memory-without-llm'},
+      {label: 'Make Claude Code and Codex remember the same facts', href: GUIDES.shared.slug},
+      {label: 'Agent memory with no LLM call on write', href: GUIDES.local.slug},
       {label: 'How the integrity benchmark works', href: `${BENCHMARKS}#integrity-does-memory-stay-honest`},
     ],
   },
@@ -324,10 +325,47 @@ PY
       'If you opt into hosted embeddings, the endpoint receives text. Avoid saving credentials. Built-in redaction can miss them.',
     ],
     related: [
-      {label: 'Make Claude Code and Codex remember the same facts', href: 'claude-code-codex-shared-memory'},
-      {label: 'Stop an agent using a fact you already changed', href: 'stop-stale-facts'},
+      {label: 'Make Claude Code and Codex remember the same facts', href: GUIDES.shared.slug},
+      {label: 'Stop an agent using a fact you already changed', href: GUIDES.corrections.slug},
       {label: 'Python install and API guide', href: `${GUIDE}#python`},
       {label: 'Compare Teresis with Mem0, Zep, Letta and others', href: 'compare'},
+    ],
+  },
+  {
+    ...GUIDES.projects,
+    title: 'How to keep AI memory separate by client project | Teresis',
+    description: 'Test two project scopes in local SQLite with Teresis. See why Claude Code and Codex need separate files and access controls for confidential client work.',
+    question: 'How do I keep my coding assistant from mixing up client projects?',
+    answer: [
+      'For unrelated projects, use a Teresis scope per project. A search in `project/atlas` can include shared facts from `project` and `global`, but skips its sibling `project/kestrel`.',
+      'For confidential clients, give each client a separate database and restrict which files each assistant can open. A scope filters recall. Anyone with direct file access can still read the database.',
+    ],
+    command: {
+      label: 'Try two clients with the same key',
+      code: `from teresis import MemoryStore
+
+with MemoryStore(":memory:", embedder=None) as store:
+    for project, port in (("atlas", 4400), ("kestrel", 6600)):
+        store.remember(f"API port is {port}", scope=f"project/{project}", key="api.port")
+    for project in ("atlas", "kestrel"):
+        hits = store.recall("API port", scope=f"project/{project}")
+        for hit in hits:
+            print(project, hit.content)`,
+      note: 'In a Python virtual environment, run `pip install teresis` and paste the example into a Python script. The in-memory test leaves your saved facts alone. Expect only 4400 for Atlas and only 6600 for Kestrel.',
+    },
+    how: [
+      {title: 'Choose the scope on every call', body: 'Fresh MCP setup uses `global`. Ask Claude Code or Codex to use `project/atlas` for both memory_remember and memory_recall. Check the returned scope before relying on the value.'},
+      {title: 'Keep shared facts general', body: 'A formatting preference may belong in global. A client’s port belongs in the project. Saving a new port under the same key and scope updates that project’s current value.'},
+      {title: 'Check a second session', body: 'Start a clean session in Kestrel. Ask for the API port without putting either number in the prompt. Inspect the tool result and confirm the scope and value together.'},
+    ],
+    limits: [
+      'An assistant that can choose any scope can ask for the wrong project. Use client grants to limit MCP access and operating system permissions to protect separate files.',
+      'The example tests SQLite recall in Python. It does not configure your editor or clear its existing chat context.',
+    ],
+    related: [
+      {label: 'Configure MCP client grants', href: `${GUIDE}#owner-control-which-agents-may-read-or-write-what`},
+      {label: 'Share facts across coding assistants', href: GUIDES.shared.slug},
+      {label: 'Keep a correction between restarts', href: GUIDES.local.slug},
     ],
   },
   {
@@ -403,8 +441,8 @@ teresis sync import --in teresis.bundle.json`,
       'Anyone with both the bundle and the secret can read it. If you lose the secret, export a new bundle from a computer that still has the database.',
     ],
     related: [
-      {label: 'Make Claude Code and Codex remember the same facts', href: 'claude-code-codex-shared-memory'},
-      {label: 'Correct a fact and keep its history', href: 'stop-stale-facts'},
+      {label: 'Make Claude Code and Codex remember the same facts', href: GUIDES.shared.slug},
+      {label: 'Correct a fact and keep its history', href: GUIDES.corrections.slug},
       {label: 'Compare local memory tools', href: 'alternatives'},
     ],
   },

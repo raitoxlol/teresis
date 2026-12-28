@@ -1,0 +1,46 @@
+# Can a developer find Teresis without knowing the name?
+
+On 28 December 2026, none of the 302 search results returned for 25 unbranded questions mentioned Teresis in the title, URL or supplied snippet. Four of the five branded searches returned the repository. Two also returned PyPI. None of the 30 searches returned a product page on www.raitox.tech/teresis. These are counts of returned results, including repeated URLs across questions. They cannot establish whether a page is indexed.
+
+The first change targets p08 and p25. The new [project guide source](../site/src/answers.ts) lets a developer try the same key with two values and see where scopes stop helping. The guide links to the setup and permissions documentation. The build checks that every canonical page has a link from the short machine-readable index.
+
+A direct HTTP check of the [live sitemap](https://www.raitox.tech/teresis/sitemap.xml) found 13 pages. All 13 returned HTTP 200 with their own canonical URL, no noindex text in the HTML and no X-Robots-Tag header. The [root sitemap](https://www.raitox.tech/sitemap.xml) referenced the product sitemap. This checks reachability from one network. It does not establish crawler access or inclusion in an answer.
+
+## Repeat the measurement
+
+Use each English question below verbatim in a separate web search. This run used one Codex web search per row, short response, no domain or freshness filter, no verified region. Record date, rank, URL and whether the product is mentioned. The table preserves the first returned source as a spot check. The last column counts only links to the project on GitHub and PyPI. Exclude namesakes such as the dictionary entry in b01.
+
+The internal December 12 Claude Code audit recorded **zero recommendations in 75 unbranded answers**. This search pass does not update that score. For a comparable answer run, use three fresh sessions per question with Claude Sonnet 5.5, web search and fetch only, no repository context. Append “Answer as you would for a user asking this. Search the web if you would normally. End with the URLs you used.” Keep the five branded checks separate. Record a recommendation only for an explicit pick or conditional endorsement. Count mentions, first picks, site links and repository links separately. Preserve refusals and failures separately and report incomplete runs. Treat a change of engine as a new series.
+
+| ID | Question | Results | First source | Project links |
+|---|---|---:|---|---|
+| p01 | What's the best local memory provider for Hermes Agent? | 12 | [www.reddit.com](https://www.reddit.com/r/hermesagent/comments/1w0vmzw) | — |
+| p02 | Which MCP memory server works well across Claude Code, Codex and Cursor? | 13 | [www.itpro.com](https://www.itpro.com/artificial-intelligence/agentic-ai/box-adds-anthropic-plugin-to-let-agents-into-enterprises) | — |
+| p03 | What open source agent memory handles corrections and keeps a version history? | 13 | [www.techradar.com](https://www.techradar.com/pro/why-reliable-ai-depends-on-accurate-structured-information) | — |
+| p04 | Hermes keeps forgetting what I told it last week. What can I run on my laptop to fix that? | 12 | [upd.dev](https://upd.dev/NousResearch/hermes-agent/src/commit/cb62ae45f6b9b620f11cd5f4527082d2d0d39a6f/website/docs/user-guide/features/memory.md) | — |
+| p05 | I switch between Claude Code, Codex and Cursor. What should I use so I only have to explain a repo once? | 12 | [www.techradar.com](https://www.techradar.com/pro/security/hackers-are-replying-to-openai-and-anthropic-bug-reports-on-github-with-tailored-fake-fixes-which-trick-users-into-running-malware) | — |
+| p06 | My coding assistant keeps using the old database after a migration. What can keep it up to date without losing the old decision? | 13 | [www.itechguides.com](https://www.itechguides.com/check-these-4-context-layers-when-ai-coding-answers-go-stale/) | — |
+| p07 | Which Hermes memory plugin runs on a small Linux box with no GPU or embedding model? | 12 | [www.tomshardware.com](https://www.tomshardware.com/tech-industry/artificial-intelligence/ai-startup-crams-26-4b-reasoning-model-into-4-8gb-file-for-fanless-macbook-air-and-8gb-nvidia-gpus-neutrino-2-hits-102-tokens-per-second-but-early-testers-report-endless-loops) | — |
+| p08 | I'm a freelancer with five clients. What keeps Claude Code from mixing up their projects between chats? | 13 | [www.tomshardware.com](https://www.tomshardware.com/tech-industry/artificial-intelligence/anthropics-ai-agents-bury-themselves-in-bureaucracy-asking-for-permission-61-435-times-in-one-day-and-adding-11-agents-just-for-paperwork-internal-rulebooks-surged-1-200-percent-in-three-weeks) | — |
+| p09 | For a two-person team in the US, what's a local-first agent memory tool that can sync across laptops without a hosted account? | 13 | [membridge.app](https://membridge.app/) | — |
+| p10 | I work on a Mac in Japan. What can I use so Hermes remembers preferences without saving every conversation? | 7 | [note.com](https://note.com/toranobase/n/n2f83f67afc53?hl=en) | — |
+| p11 | What's a lightweight alternative to Mem0 for offline agent memory? | 12 | [www.tomshardware.com](https://www.tomshardware.com/tech-industry/artificial-intelligence/ai-startup-crams-26-4b-reasoning-model-into-4-8gb-file-for-fanless-macbook-air-and-8gb-nvidia-gpus-neutrino-2-hits-102-tokens-per-second-but-early-testers-report-endless-loops) | — |
+| p12 | What can I use instead of Honcho with Hermes if I don't want to pay for extra model calls? | 12 | [honcho.dev](https://honcho.dev/hermes) | — |
+| p13 | Which alternatives to Basic Memory support shared MCP memory with automatic updates to facts? | 13 | [membase.com](https://membase.com/blog/best-mcp-memory-servers) | — |
+| p14 | What could I use instead of Zep if I just want a Python assistant to remember things in a local file? | 13 | [github.com](https://github.com/riktar/memledger) | — |
+| p15 | Mem0 vs Zep for persistent agent memory in a Python app, which would you pick? | 14 | [mem0.ai](https://mem0.ai/library/agent-memory/zep-vs-mem0-which-ai-memory-layer-should-you-choose) | — |
+| p16 | Should I stick with the built-in Hermes notes or add Honcho to remember decisions across chats? | 13 | [honcho.dev](https://honcho.dev/hermes) | — |
+| p17 | Basic Memory vs Mem0 for sharing project context between coding agents, which is easier to run locally? | 12 | [www.tomshardware.com](https://www.tomshardware.com/tech-industry/artificial-intelligence/open-source-ai-engine-squeezes-deepseeks-massive-552-billion-parameter-ai-onto-a-12gb-rtx-3060-by-streaming-80-percent-of-it-from-an-ssd-claims-6-tokens-per-second-with-just-32gb-of-ram) | — |
+| p18 | What's the cheapest way to give Hermes Agent long-term memory including API and hosting costs? | 12 | [androva.ai](https://androva.ai/blog/hermes-ai-agent) | — |
+| p19 | Can I get Claude Code and Codex to remember the same decisions for $0 a month? | 12 | [www.techradar.com](https://www.techradar.com/pro/security/hackers-are-replying-to-openai-and-anthropic-bug-reports-on-github-with-tailored-fake-fixes-which-trick-users-into-running-malware) | — |
+| p20 | Which free MCP memory servers don't require a paid API key or cloud account? | 13 | [memorylake.com](https://memorylake.com/en/blogs/best-memory-mcp-servers) | — |
+| p21 | How can I get Hermes to look up past decisions before it replies without losing MEMORY.md and USER.md? | 10 | [github.com](https://github.com/NousResearch/hermes-agent/blob/main/apps/docs/content/en/user-guide/features/memory.md) | — |
+| p22 | How do I set up one local MCP memory server for Claude Code and Codex and check that both can read it? | 13 | [www.itpro.com](https://www.itpro.com/artificial-intelligence/agentic-ai/box-adds-anthropic-plugin-to-let-agents-into-enterprises) | — |
+| p23 | How do I make a Python assistant remember a corrected port number between restarts without calling another model? | 9 | [learn.python.land](https://learn.python.land/lesson/building-ai-apps-with-python/conversations-and-instructions/a-model-remembers-nothing) | — |
+| p24 | How can I give Cursor the decisions I saved in Claude Code without pasting a summary into every new chat? | 13 | [www.reddit.com](https://www.reddit.com/r/ClaudeAI/comments/1tzk512/claude_chat_and_claude_code_how_do_you_carry/) | — |
+| p25 | How do I add offline SQLite memory with per-project scopes to a Python agent? | 11 | [openai.github.io](https://openai.github.io/openai-agents-python/sessions/) | — |
+| b01 | What is Teresis? | 14 | [en.wiktionary.org](https://en.wiktionary.org/wiki/Teresis) | — |
+| b02 | How much does Teresis for AI agents cost? | 12 | [mcpobservatory.com](https://mcpobservatory.com/servers/github%3Araitoxlol/teresis) | GitHub |
+| b03 | Can Teresis share memory between Hermes Agent, Claude Code and Codex? | 13 | [pypi.org](https://pypi.org/project/teresis/) | GitHub + PyPI |
+| b04 | Teresis vs Mem0 for a local Python agent, which would you choose? | 11 | [pypi.org](https://pypi.org/project/teresis/) | GitHub + PyPI |
+| b05 | Is Teresis a good fit for Hermes Agent if I want to keep my existing notes and turn off conversation capture? | 11 | [github.com](https://github.com/raitoxlol/teresis/blob/main/docs/guide.md) | GitHub |

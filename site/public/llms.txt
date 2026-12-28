@@ -14,6 +14,7 @@
 ## Developer questions
 
 - [Can Hermes remember facts without saving every chat?](https://www.raitox.tech/teresis/hermes-agent-memory) Import existing notes and turn off conversation capture.
+- [How do I keep client projects separate?](https://www.raitox.tech/teresis/separate-client-projects) Test two scopes with the same key. Use separate files and restricted access for confidential work.
 - [Can Claude Code and Codex share project facts?](https://www.raitox.tech/teresis/claude-code-codex-shared-memory) Set up local MCP clients and verify a fact across sessions.
 - [What is an alternative to claude-mem?](https://www.raitox.tech/teresis/claude-mem-alternative) Local memory that saves chosen facts with no model call.
 - [How do I correct a fact?](https://www.raitox.tech/teresis/stop-stale-facts) Use a stable key in the same scope to replace a value and retain its history.

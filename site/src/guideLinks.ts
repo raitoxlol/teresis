@@ -5,5 +5,6 @@ export const GUIDES = {
   alternative: {slug: 'claude-mem-alternative', label: 'claude-mem alternative'},
   corrections: {slug: 'stop-stale-facts', label: 'Correct a saved fact'},
   local: {slug: 'memory-without-llm', label: 'Memory without an LLM'},
+  projects: {slug: 'separate-client-projects', label: 'Separate client projects'},
   sync: {slug: 'sync-agent-memory-between-computers', label: 'Sync between computers'},
 };

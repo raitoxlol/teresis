@@ -26,7 +26,7 @@
   </url>
   <url>
     <loc>https://www.raitox.tech/teresis/claude-code-codex-shared-memory</loc>
-    <lastmod>2026-12-19</lastmod>
+    <lastmod>2026-12-28</lastmod>
   </url>
   <url>
     <loc>https://www.raitox.tech/teresis/stop-stale-facts</loc>
@@ -51,5 +51,9 @@
   <url>
     <loc>https://www.raitox.tech/teresis/sync-agent-memory-between-computers</loc>
     <lastmod>2026-12-23</lastmod>
+  </url>
+  <url>
+    <loc>https://www.raitox.tech/teresis/separate-client-projects</loc>
+    <lastmod>2026-12-28</lastmod>
   </url>
 </urlset>
