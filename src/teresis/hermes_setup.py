@@ -323,7 +323,9 @@ def import_memories(
     if target_db.suffix == ".agent" or (not db_path and not cfg.get("db_path")
                                        and os.path.lexists(profile_db_path(home).with_suffix(".agent"))):
         raise ValueError("Hermes Markdown import requires a separate SQLite destination")
-    if not db_path and configured and not target_db.is_absolute():
+    # A preview can report a relative environment value without opening a store.
+    preview_shared = dry_run and configured.lower() == SHARED_DB
+    if not db_path and configured and not preview_shared and not target_db.is_absolute():
         raise ValueError("Hermes Teresis db_path must be absolute or start with $HERMES_HOME; "
                          "use --db to choose the import destination")
     # Resolve first: ``--home .`` from inside profiles/work must still mean profile ``work``.
