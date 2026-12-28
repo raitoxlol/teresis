@@ -1,3 +1,5 @@
+import {clientGuides} from './clientGuides';
+import {GUIDES} from './guideLinks';
 import type {AnswerPageData} from './answers';
 import {PageIntro, SubPage} from './Pages';
 import {BASE, external, HOME, Inline} from './Shell';
@@ -28,6 +30,11 @@ export function AnswerPage({page}: {page: AnswerPageData}) {
               <div className="answer-lead">
                 <p><Inline text={page.answer[0]} /></p>
                 <p><Inline text={page.answer[1]} /></p>
+                {page.slug === GUIDES.shared.slug && (
+                  <p>Start with one app. {clientGuides.map(({slug, label}, index) => (
+                    <span key={slug}>{index > 0 && ' · '}<a className="link" href={href(slug)}>{label}</a></span>
+                  ))}</p>
+                )}
               </div>
             </PageIntro>
             <div className="code-window answer-command">
@@ -38,6 +45,18 @@ export function AnswerPage({page}: {page: AnswerPageData}) {
               <pre><code>{page.command.code}</code></pre>
             </div>
             <p className="answer-note"><Inline text={page.command.note} /></p>
+            {page.connect && (
+              <>
+                <div className="code-window answer-command">
+                  <div className="code-window-bar">
+                    <span>2. Connect and check</span>
+                    <button className="btn btn--secondary copy-button" data-copy={page.connect} aria-label="Copy connection commands">Copy</button>
+                  </div>
+                  <pre><code>{page.connect}</code></pre>
+                </div>
+                <p className="answer-note">Run this only if the preview looks right. Look for “ok” beside your app and “live_proof”. Doctor checks all detected apps. A different app may still need setup. If your app fails, follow its message before continuing.</p>
+              </>
+            )}
           </div>
         </section>
 

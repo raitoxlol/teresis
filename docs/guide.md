@@ -11,7 +11,59 @@ Contents: [CLI basics](#using-teresis) · [Resume and Ask](#return-to-a-project)
 [Everett](#everett--teresis) · [Maintenance](#maintenance)
 
 
-After [installing the 0.8 CLI](../README.md#quickstart), try these commands.
+## Try a memory in five minutes
+
+Imagine your club meets on Friday. Now the meeting moves to Saturday. Can your assistant remember the new day and still show what changed?
+
+On macOS or Linux, open Terminal. Use Python 3.10 or newer. Copy one box at a time into the same window. If a command fails, stop and check the message. You can also ask your coding assistant to walk you through the boxes.
+
+### 1. Install Teresis
+
+The first line makes a new folder for practice. The next lines install Teresis there. You need internet access for the install.
+
+```bash
+practice=$(mktemp -d) && cd "$practice" &&
+python3 -m venv .venv &&
+. .venv/bin/activate &&
+python -m pip install teresis &&
+teresis --version
+```
+
+Look for `teresis` and a version number. If Python cannot create the environment, check that your Python installation includes `venv`. This practice install is temporary. Use the [regular install](../README.md#quickstart) for everyday work.
+
+### 2. Save the first day
+
+```bash
+teresis remember "Kite Club meets Friday" --key meeting -s project/kites --db "$PWD/kites.db"
+teresis recall "Kite Club" -s project/kites --db "$PWD/kites.db"
+```
+
+Look for **Friday**. The key is the label on the fact. The scope, `project/kites`, is the group it belongs to. The file `kites.db` holds only this practice example.
+
+### 3. Change the day and check both versions
+
+```bash
+teresis remember "Kite Club meets Saturday" --key meeting -s project/kites --db "$PWD/kites.db"
+teresis recall "Kite Club" -s project/kites --db "$PWD/kites.db"
+teresis history --key meeting -s project/kites --db "$PWD/kites.db"
+```
+
+The first command changes the fact. The second should show **Saturday** alone. The third should show **Friday and Saturday**. Each command starts a new process, so the file carried the fact between runs. If both days appear in ordinary recall, check that the key, scope and file match in both saves.
+
+Try changing Saturday to Sunday and repeat the last box. This time history should show three days. Close this terminal window when you finish.
+
+### 4. Choose your app
+
+Open a new terminal for the regular install. Each guide shows how to preview the change, connect one app and test it in a new chat.
+
+- [Claude Code](https://www.raitox.tech/teresis/claude-code-memory-setup) uses `~/.claude.json`.
+- [Codex](https://www.raitox.tech/teresis/codex-memory-setup) uses `~/.codex/config.toml`.
+- [Cursor](https://www.raitox.tech/teresis/cursor-memory-setup) uses `~/.cursor/mcp.json`.
+- [Hermes Agent](#hermes-agent) has its own memory provider. To keep automatic conversation capture off, use `--no-capture-turns` during CLI activation.
+
+## More CLI examples
+
+These commands use your regular store. Choose a new project name and key for practice.
 
 ```bash
 teresis remember "Atlas uses PostgreSQL 16" -s project/atlas --key atlas.database
@@ -985,7 +1037,7 @@ Use separate database files when agents can open the SQLite file directly.
 
 ### Project tools in 0.8
 
-Run this in-memory example in the virtual environment where you installed Teresis 0.8.
+Run this in-memory example in the virtual environment where you installed Teresis.
 
 ```python
 from time import time
