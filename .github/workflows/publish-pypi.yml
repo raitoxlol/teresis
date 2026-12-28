@@ -17,6 +17,9 @@ on:
       - "MANIFEST.in"
       - "setup.py"
       - "pyproject.toml"
+      - "server.json"
+      - "experiments/blood/shared.blood"
+      - "scripts/prepare_release.py"
       - "native/**"
       - "src/**"
       - "tests/test_mmap*.py"
@@ -39,6 +42,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - name: Check all release versions and prepare the Hermes pin
+        run: python scripts/prepare_release.py --summary >> "$GITHUB_STEP_SUMMARY"
       - name: Verify tag matches package version
         if: github.ref_type == 'tag'
         run: |

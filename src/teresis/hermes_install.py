@@ -11,8 +11,8 @@ import subprocess
 from pathlib import Path
 
 from .hermes_setup import (
-    _profile_env_db,
     PLUGIN_KEY,
+    SHARED_DB,
     _PLUGIN_INIT,
     _profile_db_path,
     profile_db_path,
@@ -174,6 +174,9 @@ def activate(profile: str, db: str | os.PathLike | None = None, *, dry_run: bool
     db_config = get(_DB_KEY)
     if db_config is not None and not isinstance(db_config, str):
         raise ValueError("Hermes Teresis db_path is not a path string")
+    if (db_config or "").strip().lower() == SHARED_DB and not os.environ.get("TERESIS_DB"):
+        raise ValueError("This profile uses a shared database. Set TERESIS_DB to the same absolute path "
+                         "Hermes uses before activation, or set plugins.teresis.db_path in Hermes explicitly.")
     pinned = _profile_db_path(db_config, home) if db_config and db_config.strip() else None
     if pinned is not None and not pinned.is_absolute():
         raise ValueError("Hermes Teresis db_path must be absolute or start with $HERMES_HOME")
@@ -215,15 +218,14 @@ def activate(profile: str, db: str | os.PathLike | None = None, *, dry_run: bool
     elif path.suffix == ".agent":
         raise ValueError("choose the private .agent path directly")
     elif db is None and pinned is None and provider == PLUGIN_KEY and not path.exists():
-        # Upgrade from 0.6.1 or earlier: an empty db_path meant the shared database, resolved in
+        # Some older builds used an empty db_path for the shared database, resolved in
         # the environment Hermes runs in (its .env, a service unit), which this CLI cannot see
         # reliably. Pinning the new private default would hide every memory saved there, so
-        # always ask, naming the shared files we can see. Nothing is read, copied or moved.
-        seen = list(dict.fromkeys(str(p) for p in (_profile_env_db(home), default_db_path()) if p is not None))
-        where = " or ".join(seen) if seen else "the shared Teresis database"
+        # always ask. Only show the path available in this process.
+        where = default_db_path()
         raise ValueError(
-            f"Hermes profile {profile!r} already uses Teresis with an empty db_path, which in Teresis 0.6.1 and "
-            f"earlier meant the shared database ($TERESIS_DB in Hermes' environment, else the XDG default; here: "
+            f"Hermes profile {profile!r} already uses Teresis with an empty db_path, which in some "
+            f"older builds meant the shared database ($TERESIS_DB in Hermes' environment, else the XDG default; here: "
             f"{where}). Nothing was changed or copied. To keep those memories, rerun with --db <that path> (or set "
             "plugins.teresis.db_path to 'shared'); facts it saved as USER are in the 'user' scope, so also set "
             "plugins.teresis.extra_scopes to 'user'. To start a private database for this profile instead, rerun "

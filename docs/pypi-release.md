@@ -20,7 +20,7 @@ Install the latest version with `pip install teresis` or see the [0.9.0 release]
 
 ## Prepare and rehearse a candidate
 
-Update `pyproject.toml`, `src/teresis/__init__.py`, `src/teresis/plugin.yaml` and both version fields in `server.json`. Regenerate the C++ and Blood sources from the same Python version string using Python 3.14 with Unicode 16.
+Run `python3 scripts/prepare_release.py --bump X.Y.Z` with the next version. This updates all seven version fields together. Run it without arguments to check them. Add the release notes to the changelog. Regenerate the C++ and Blood sources using Python 3.14 with Unicode 16.
 
 ```bash
 python3.14 scripts/build_agent_guard.py
@@ -34,7 +34,7 @@ For a rehearsal, use **Run workflow** on the candidate branch in [Publish to PyP
 
 ## Release checklist
 
-For 0.9.0, run these checks on the candidate before tagging.
+Run these checks on the candidate before tagging.
 
 - Install the native wheel and exercise the [private profile copy](agent-engine.md#copy-an-existing-private-profile) in a disposable Hermes home. Compare the dry run, copied facts and retained versions. Verify the original settings and SQLite data are unchanged.
 - With `HERMES_NATIVE_SOURCE` pointing to the pinned Hermes checkout, run `PYTHONPATH=tests python -m unittest test_hermes_studio_native test_hermes_agent test_ui_agent test_journal_memory test_hermes_migrate`. Check that the real manager test ran. It exercises a restart, a Studio edit and a stale save.
@@ -54,3 +54,5 @@ For 0.9.0, run these checks on the candidate before tagging.
 2. Monitor [Publish to PyPI](https://github.com/raitoxlol/teresis/actions/workflows/publish-pypi.yml) and approve the `pypi` deployment if reviewers are configured. The workflow validates a source distribution, a universal pure-Python wheel and native CPython 3.10–3.14 wheels for Linux x86-64 and AArch64 and macOS arm64. Pull requests affecting packaging or the engine run the build jobs without publishing. Only a version tag push can publish; a GitHub Release made from the existing tag won't upload a second time.
 3. The same tag starts [Build the agent program](https://github.com/raitoxlol/teresis/actions/workflows/agent-program.yml). It builds `teresis-agent` for Linux x86_64, Linux arm64 and macOS arm64 but attaches nothing. Once all three jobs pass, download the artifacts with `gh run download` and attach the three `.tar.gz` files and their `.sha256` files to the GitHub Release.
 4. Once [PyPI lists the new version](https://pypi.org/project/teresis/#history), verify `uvx "teresis==${version}" --version`. Then submit `server.json` to the [MCP Registry](https://modelcontextprotocol.io/registry/quickstart) from the same tagged checkout, after authenticating as the GitHub owner (`mcp-publisher login github`, then `mcp-publisher publish`). The Registry checks that the exact PyPI version exists and that its description contains the `mcp-name` ownership marker from the README. Clients can launch the registered server with `uvx "teresis==${version}" serve`.
+5. From the clean tagged checkout, run `python3 scripts/prepare_release.py --catalog ../hermes-agent/plugin-catalog/teresis.yaml`. The release summary also lists the version, commit and README link. Review the disclosure for new data access, then run `python3 scripts/validate_plugin_catalog.py plugin-catalog/teresis.yaml plugin-catalog/removed.yaml` inside Hermes. Update the existing catalog PR if open. Confirm the public catalog points to the tagged commit before announcing availability.
+6. Check the website download links, README and both llms files against the published release. Verify an upgrade in a disposable profile. Save a fact before updating, reopen the same database and scope, recall it, correct it and check history. For legacy shared profiles, first follow the [shared database instructions](../src/teresis/README.md) so older USER facts remain visible.

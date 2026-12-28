@@ -180,56 +180,7 @@ def profile_user_scope(scope: str, identity: str) -> str:
     return f"{own}/user" if scope == own else f"{own}/user/{quote(scope, safe='')}"
 
 
-def _dotenv_value(raw: str, env: Dict[str, str] | None = None) -> str:
-    """A dotenv value as Hermes' loader reads it: inside double quotes, backslash escapes apply
-    (``\\"``, ``\\\\``); inside single quotes the text is literal; an unquoted value runs to an
-    inline `` #`` comment, trailing space removed, keeping ``#`` or spaces inside a path."""
-    raw = raw.strip()
-    if raw[:1] == '"':
-        m = re.match(r'"((?:\\.|[^"\\])*)"', raw)
-        return _expand(re.sub(r"\\(.)", r"\1", m.group(1)), env) if m else ""
-    if raw[:1] == "'":
-        end = raw.find("'", 1)
-        return raw[1:end] if end > 0 else ""
-    m = re.search(r"\s#", raw)
-    return _expand((raw[:m.start()] if m else raw).strip(), env)
-
-
-def _expand(value: str, env: Dict[str, str] | None = None) -> str:
-    """``${VAR}`` / ``$VAR`` interpolation, as Hermes' dotenv loader does for unquoted and
-    double-quoted values (single-quoted values stay literal). Unknown names stay as written."""
-    env = os.environ if env is None else env
-    return re.sub(r"\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))",
-                  lambda m: env.get(m.group(1) or m.group(2), m.group(0)), value)
-
-
-def _profile_env_db(home: str | os.PathLike) -> Path | None:
-    """``TERESIS_DB`` from the profile's ``.env``, which Hermes loads into the provider's
-    environment; the last assignment wins, as in Hermes. Only that one key is parsed."""
-    try:
-        lines = (Path(home) / ".env").read_text(encoding="utf-8").splitlines()
-    except (OSError, UnicodeDecodeError):
-        return None
-    # Hermes loads the profile .env with override on, resolving each line against the process
-    # environment plus the file's earlier assignments; values are kept only in this local map.
-    env = dict(os.environ)
-    found = None
-    for line in lines:
-        line = line.strip()
-        if not line or line.startswith("#"):
-            continue
-        key, sep, value = line.removeprefix("export ").partition("=")
-        if not sep:
-            continue
-        key = key.strip()
-        value = _dotenv_value(value, env)
-        env[key] = value
-        if key == "TERESIS_DB":
-            found = Path(value).expanduser() if value else None
-    return found
-
-
-def _profile_db_path(configured: str, home: str | os.PathLike, *, in_hermes: bool = False) -> Path:
+def _profile_db_path(configured: str, home: str | os.PathLike) -> Path:
     """Resolve a ``plugins.teresis.db_path`` value.
 
     Empty means this profile's own database under its Hermes home. Sharing the Teresis database
@@ -238,9 +189,7 @@ def _profile_db_path(configured: str, home: str | os.PathLike, *, in_hermes: boo
     if not raw:
         return profile_db_path(home)
     if raw.lower() == SHARED_DB:
-        # Inside Hermes the profile .env is already in the environment, resolved by Hermes' own
-        # loader: use it as is. Outside (CLI activation, import) approximate that loader.
-        return default_db_path() if in_hermes else (_profile_env_db(home) or default_db_path())
+        return default_db_path()
     path = Path(raw.replace("${HERMES_HOME}", os.fspath(home)).replace("$HERMES_HOME", os.fspath(home)))
     try:
         return path.expanduser()
@@ -367,12 +316,16 @@ def import_memories(
     """Import Hermes built-in MEMORY.md and USER.md entries into a Teresis store (non-destructive, idempotent)."""
     home = Path(hermes_home).expanduser()
     cfg = _read_teresis_yaml_config(home)
+    configured = cfg.get("db_path", "").strip()
+    if not db_path and configured.lower() == SHARED_DB and not os.environ.get("TERESIS_DB"):
+        raise ValueError("For a shared import, specify --db or set TERESIS_DB to the path Hermes uses")
     target_db = Path(db_path).expanduser() if db_path else _profile_db_path(cfg.get("db_path", ""), home.absolute())
     if target_db.suffix == ".agent" or (not db_path and not cfg.get("db_path")
                                        and os.path.lexists(profile_db_path(home).with_suffix(".agent"))):
         raise ValueError("Hermes Markdown import requires a separate SQLite destination")
-    configured = cfg.get("db_path", "").strip()
-    if not db_path and configured and configured.lower() != SHARED_DB and not target_db.is_absolute():
+    # A preview can report a relative environment value without opening a store.
+    preview_shared = dry_run and configured.lower() == SHARED_DB
+    if not db_path and configured and not preview_shared and not target_db.is_absolute():
         raise ValueError("Hermes Teresis db_path must be absolute or start with $HERMES_HOME; "
                          "use --db to choose the import destination")
     # Resolve first: ``--home .`` from inside profiles/work must still mean profile ``work``.
