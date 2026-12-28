@@ -93,6 +93,17 @@ one-time import you can also pass `--db` directly.
 
 `shared` resolves the way the standalone CLI and MCP server do, in the environment Hermes runs in: `$TERESIS_DB` if set, else `$XDG_DATA_HOME/teresis/memory.db`, else `~/.local/share/teresis/memory.db`.
 
+## What gets saved before compression?
+
+Both settings under `plugins.teresis` are off by default. You can enable them independently.
+
+- `pre_compress_checkpoint: true` saves only message counts and session metadata.
+  This setting alone never saves message text.
+- `pre_compress_dialogue: true` separately opts in to saving direct user and assistant
+  messages before compression, even when `capture_turns` is off. With this option on,
+  Teresis can read the profile’s `$HERMES_HOME/state.db` in read-only mode to link
+  messages to their sources. If it cannot find a match, it can still save the text.
+
 ## Past conversations
 
 Running `teresis sessions sync` reads local Claude Code, Codex and Hermes transcripts.
