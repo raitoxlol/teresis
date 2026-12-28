@@ -1,6 +1,18 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
   <url>
+    <loc>https://www.raitox.tech/teresis/cursor-memory-setup</loc>
+    <lastmod>2026-12-28</lastmod>
+  </url>
+  <url>
+    <loc>https://www.raitox.tech/teresis/codex-memory-setup</loc>
+    <lastmod>2026-12-28</lastmod>
+  </url>
+  <url>
+    <loc>https://www.raitox.tech/teresis/claude-code-memory-setup</loc>
+    <lastmod>2026-12-28</lastmod>
+  </url>
+  <url>
     <loc>https://www.raitox.tech/teresis</loc>
     <lastmod>2026-12-27</lastmod>
   </url>
@@ -26,7 +38,7 @@
   </url>
   <url>
     <loc>https://www.raitox.tech/teresis/claude-code-codex-shared-memory</loc>
-    <lastmod>2026-12-19</lastmod>
+    <lastmod>2026-12-28</lastmod>
   </url>
   <url>
     <loc>https://www.raitox.tech/teresis/stop-stale-facts</loc>

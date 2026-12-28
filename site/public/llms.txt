@@ -2,6 +2,12 @@
 
 > Teresis (AI agent memory) is a free, open-source memory provider for Hermes Agent and an MCP server for Claude Code, Codex and Cursor. It stores facts and their history locally. The default search needs no model or API key. Saving a fact makes zero LLM calls. The project is at raitox.tech/teresis and github.com/raitoxlol/teresis; it is not affiliated with teresis.com.
 
+- [Set up local memory in Claude Code](https://www.raitox.tech/teresis/claude-code-memory-setup) and verify a correction in a fresh chat.
+
+- [Set up local memory in Codex](https://www.raitox.tech/teresis/codex-memory-setup) and verify a correction in a fresh chat.
+
+- [Set up local memory in Cursor](https://www.raitox.tech/teresis/cursor-memory-setup) and verify a correction in a fresh chat.
+
 ## Start here
 
 - [Teresis overview and installation](https://www.raitox.tech/teresis) shows the Hermes Agent setup on macOS and Linux.

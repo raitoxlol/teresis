@@ -2,6 +2,7 @@
 // Cite repository benchmarks separately from setup checks run with the released CLI.
 
 import {BENCHMARKS, INSTALL, GUIDE, PIP_INSTALL, SETUP_MCP} from './data';
+import {clientGuides} from './clientGuides';
 import {GUIDES} from './guideLinks';
 
 export type AnswerLink = {label: string; href: string};
@@ -18,6 +19,7 @@ export type AnswerPageData = {
   /** Two sentences that answer the question. Rendered first, as the lead. */
   answer: [string, string];
   command: {label: string; code: string; note: string};
+  connect?: string;
   output?: {label: string; lines: string[]};
   how: {title: string; body: string}[];
   evidence?: {title: string; rows: {label: string; value: string}[]; note: string; source: AnswerLink};
@@ -26,6 +28,7 @@ export type AnswerPageData = {
 };
 
 export const ANSWERS: AnswerPageData[] = [
+  ...clientGuides,
   {
     ...GUIDES.hermes,
     title: 'Hermes Agent memory without saving every chat | Teresis',
@@ -134,6 +137,7 @@ export const ANSWERS: AnswerPageData[] = [
       {label: 'Hermes memory and privacy settings', href: 'hermes-agent-memory'},
       {label: 'Correct an old decision without losing it', href: 'stop-stale-facts'},
       {label: 'Compare MCP memory options', href: 'compare#local'},
+      ...clientGuides.map(({slug, label}) => ({label, href: slug})),
       {label: 'Set up custom scopes and MCP clients', href: `${GUIDE}#mcp-claude-code-codex-cursor-omp-`},
     ],
   },

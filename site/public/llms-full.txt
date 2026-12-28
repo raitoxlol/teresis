@@ -10,6 +10,12 @@ Teresis (AI agent memory) is a free, open-source memory provider for Hermes Agen
 - Latest CLI release https://github.com/raitoxlol/teresis/releases/latest
 - Documentation https://github.com/raitoxlol/teresis/blob/main/docs/guide.md
 
+- [Set up local memory in Claude Code](https://www.raitox.tech/teresis/claude-code-memory-setup) and verify a correction in a fresh chat.
+
+- [Set up local memory in Codex](https://www.raitox.tech/teresis/codex-memory-setup) and verify a correction in a fresh chat.
+
+- [Set up local memory in Cursor](https://www.raitox.tech/teresis/cursor-memory-setup) and verify a correction in a fresh chat.
+
 ## What is an alternative to claude-mem?
 
 Teresis keeps the facts your agent chooses to save in one local SQLite database, with no model call on save. claude-mem records sessions by itself and has a model write observations; choose it if you want that. We have not benchmarked the two. https://www.raitox.tech/teresis/claude-mem-alternative
