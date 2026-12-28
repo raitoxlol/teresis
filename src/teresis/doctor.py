@@ -566,7 +566,7 @@ def _check_hermes_profile(name: str, home: Path) -> tuple[Check, bool] | None:
     ``selected`` is True when the profile's memory.provider is teresis."""
     from .hermes_agent import use_journal
     from .hermes_install import _plugin_version
-    from .hermes_setup import _PLUGIN_INIT, _profile_db_path, _profile_env_db, _read_teresis_yaml_config
+    from .hermes_setup import _PLUGIN_INIT, _profile_db_path, _read_teresis_yaml_config
 
     label = "client:hermes" if name == "default" else f"client:hermes/{name}"
     activate = f"teresis hermes install --activate --profile {name}"
@@ -599,8 +599,7 @@ def _check_hermes_profile(name: str, home: Path) -> tuple[Check, bool] | None:
     db = _profile_db_path(configured, home.absolute())
     if configured.strip() and not db.is_absolute():
         return Check(label, False, f"{home}: plugins.teresis.db_path {configured!r} is not absolute"), True
-    # Hermes loads its profile's .env before choosing a fresh store.
-    automatic = not cfg and _profile_env_db(home) is None
+    automatic = not cfg
     if use_journal(cfg, automatic=automatic, home=home):
         if not configured and os.path.lexists(db):
             return Check(label, False, f"{home}: both memory.db and memory.agent exist, "

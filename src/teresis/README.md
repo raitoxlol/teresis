@@ -38,8 +38,9 @@ Activation leaves an already selected external provider in place. For an install
 Hermes, use `hermes --profile work memory setup` and select Teresis. Check the database path and
 start a new session.
 
-Upgrading from 0.6.1 or earlier: an empty `db_path` used to mean the shared database. It now
-means the profile's own file. Nothing is copied, moved or deleted. When the shared file still
+Keep your existing database and scope settings on upgrade. The 0.6.1 catalog build already
+defaults to a private profile file. Some older builds used the shared database when
+`db_path` was empty. Nothing is copied, moved or deleted. When the shared file still
 exists, the provider logs one warning as it creates the profile file. On a profile that already
 uses Teresis with an empty `db_path` and has no profile file yet, `teresis hermes install
 --activate` without `--db` always stops, because the shared path depends on Hermes' environment
@@ -85,10 +86,18 @@ Nothing is moved, copied or deleted by the upgrade. What changes for a profile s
   (for example `project/alpha/user`). This release uses `hermes/<profile>/user/<scope>`. To keep
   reading preview rows, add that scope to `extra_scopes`.
 
-`shared` also honours `TERESIS_DB` from the profile's `.env`, which Hermes loads before the
-provider starts.
+Teresis never opens the profile's `.env`. If Hermes sets `TERESIS_DB` only inside its
+process, set the same `TERESIS_DB` in your shell before activation or import. For a shared
+profile, activation requires this value or a concrete path in Hermes settings. For a
+one-time import you can also pass `--db` directly.
 
 `shared` resolves the way the standalone CLI and MCP server do, in the environment Hermes runs in: `$TERESIS_DB` if set, else `$XDG_DATA_HOME/teresis/memory.db`, else `~/.local/share/teresis/memory.db`.
+
+## Past conversations
+
+Running `teresis sessions sync` reads local Claude Code, Codex and Hermes transcripts.
+After you enable sync, the sessions tool and Studio can keep refreshing that index.
+Leave sync off if you only want the memories you save directly.
 
 ## Pick up a project
 

@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased (0.9.1)
+
+- Hermes setup and diagnostics now use the process environment without opening profile secrets. For shared stores, give the CLI the same TERESIS_DB as Hermes or configure an absolute path in Hermes.
+
 ## [v0.9.0](https://github.com/raitoxlol/teresis/releases/tag/v0.9.0) (2026-12-27)
 
 Existing installations keep using SQLite. No migration is required.

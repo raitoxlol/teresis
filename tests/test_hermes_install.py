@@ -148,34 +148,39 @@ class HermesActivationTests(unittest.TestCase):
         with patch("teresis.hermes_install.default_db_path", return_value=self.home.parent / "absent.db"):
             with self.assertRaises(ValueError) as cm:
                 activate("work")
-        self.assertIn(f"{hidden} or", str(cm.exception))  # exact path: no quote or comment carried over
+        self.assertNotIn(str(hidden), str(cm.exception))
+        self.assertIn("--db", str(cm.exception))
         self.assertNotIn("old DB", str(cm.exception))
         self.assertEqual(self.writes, [])
         self.assertFalse(hidden.exists())
 
-    def test_dotenv_values_are_read_like_dotenv(self):
-        from teresis.hermes_setup import _dotenv_value
-        cases = {'"/p/legacy.db" # old DB': "/p/legacy.db", "'/p/a b.db'": "/p/a b.db",
-                 "/p/legacy#archive.db": "/p/legacy#archive.db", "/p/legacy data.db": "/p/legacy data.db",
-                 "/p/x.db  # note": "/p/x.db", "": ""}
-        cases.update({'"/p/a\\"b.db"': '/p/a"b.db', "'/p/x\\y.db'": "/p/x\\y.db"})
-        for raw, want in cases.items():
-            self.assertEqual(_dotenv_value(raw), want, raw)
-        from teresis.hermes_setup import _profile_db_path, _profile_env_db
-        with patch.dict(os.environ, {"TERESIS_TEST_BASE": "/p/base"}):
-            self.assertEqual(_dotenv_value('"${TERESIS_TEST_BASE}/s.db"'), "/p/base/s.db")
-            self.assertEqual(_dotenv_value("$TERESIS_TEST_BASE/s.db # c"), "/p/base/s.db")
-            self.assertEqual(_dotenv_value("'${TERESIS_TEST_BASE}/s.db'"), "${TERESIS_TEST_BASE}/s.db")
-        with patch.dict(os.environ, {"DB_DIR": "/shell/dir"}):
-            (self.home / ".env").write_text('# c\nDB_DIR=/profile/dir\nTERESIS_DB="${DB_DIR}/memory.db"\n',
-                                            encoding="utf-8")
-            self.assertEqual(_profile_env_db(self.home), Path("/profile/dir/memory.db"))  # file value wins
-        (self.home / ".env").write_text("TERESIS_DB=/p/first.db\nTERESIS_DB=/p/last.db\n", encoding="utf-8")
-        self.assertEqual(_profile_env_db(self.home), Path("/p/last.db"))  # last wins, as in Hermes
-        self.assertEqual(_profile_db_path("shared", self.home), Path("/p/last.db"))
-        # Inside Hermes the environment Hermes loaded wins over a reparse of the file.
-        with patch.dict(os.environ, {"TERESIS_DB": "/hermes/resolved.db"}):
-            self.assertEqual(_profile_db_path("shared", self.home, in_hermes=True), Path("/hermes/resolved.db"))
+    def test_shared_writes_require_a_known_destination(self):
+        from teresis.hermes_setup import import_memories
+
+        self.values["plugins.teresis.db_path"] = "shared"
+        (self.home / "config.yaml").write_text("plugins:\n  teresis:\n    db_path: shared\n")
+        (self.home / ".env").write_text(f"TERESIS_DB={self.db}\n")
+        (self.home / "memories").mkdir()
+        (self.home / "memories/USER.md").write_text("I prefer mint tea")
+        with patch.dict(os.environ, {"XDG_DATA_HOME": str(self.home)}, clear=True):
+            with self.assertRaisesRegex(ValueError, "TERESIS_DB"):
+                activate("work", import_existing=True)
+            with self.assertRaisesRegex(ValueError, "--db"):
+                import_memories(self.home)
+            self.assertFalse(self.writes)
+            self.assertFalse(self.db.exists())
+            self.assertFalse((self.home / "teresis/memory.db").exists())
+            self.assertEqual(import_memories(self.home, db_path=self.db)["created"], 1)
+            os.environ["TERESIS_DB"] = str(self.db)
+            self.assertEqual(activate("work", import_existing=True)["db"], str(self.db))
+
+    def test_shared_uses_process_environment_without_opening_profile_env(self):
+        from teresis.hermes_setup import _profile_db_path
+        with patch.object(Path, "read_text", side_effect=AssertionError("unexpected file read")):
+            with patch.dict(os.environ, TERESIS_DB=str(self.db)):
+                self.assertEqual(_profile_db_path("shared", self.home), self.db)
+            with patch.dict(os.environ, TERESIS_DB="", XDG_DATA_HOME=str(self.home)):
+                self.assertEqual(_profile_db_path("shared", self.home), self.home / "teresis/memory.db")
 
     def test_reactivating_a_profile_that_already_has_its_private_database_proceeds(self):
         self.values["memory.provider"] = "teresis"

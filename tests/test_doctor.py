@@ -484,7 +484,10 @@ class HermesDoctorTests(unittest.TestCase):
         self.assertIn(str(journal.resolve()), check.detail)
         self.assertFalse(journal.parent.exists())
         (home / ".env").write_text(f"TERESIS_DB={self.home / 'legacy.db'}\n")
-        self.assertIn("memory.db", self._journal_check(home).detail)
+        with patch.dict(os.environ, TERESIS_DB="", XDG_DATA_HOME=str(self.home / "xdg")):
+            self.assertIn(str(journal.resolve()), self._journal_check(home).detail)
+        with patch.dict(os.environ, TERESIS_DB=str(self.home / "legacy.db")):
+            self.assertIn("memory.db", self._journal_check(home).detail)
         with JournalMemory(journal) as store:
             store.remember("The lantern is amber.")
         self.assertIn("verified through revision", self._journal_check(home).detail)
