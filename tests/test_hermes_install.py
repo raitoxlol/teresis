@@ -170,6 +170,9 @@ class HermesActivationTests(unittest.TestCase):
             self.assertFalse(self.writes)
             self.assertFalse(self.db.exists())
             self.assertFalse((self.home / "teresis/memory.db").exists())
+            os.environ["TERESIS_DB"] = "relative.db"
+            with self.assertRaisesRegex(ValueError, "absolute"):
+                import_memories(self.home)
             self.assertEqual(import_memories(self.home, db_path=self.db)["created"], 1)
             os.environ["TERESIS_DB"] = str(self.db)
             self.assertEqual(activate("work", import_existing=True)["db"], str(self.db))
