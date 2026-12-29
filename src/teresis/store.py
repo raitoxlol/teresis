@@ -283,6 +283,7 @@ class _VisibleStats:
     df: dict[str, int] = field(default_factory=dict)
     # One successful result per lexical channel. Never retain rows or final ranks.
     hits: dict[str, tuple[tuple, dict[str, float]]] = field(default_factory=dict)
+    skip_trigram_scan: bool = False
 
 
 def _fallback_scores(stats, channel, scorer, where, params, n, *inputs):
@@ -883,7 +884,9 @@ class MemoryStore:
             ).fetchall() if key else []
             # Explicit corrections must supersede the target even when their text exists elsewhere.
             dup = None
-            if not replaces and not _capture_id:
+            # An import can leave competing values. Reasserting one by key
+            # must settle the whole slot, even if that text already exists.
+            if not replaces and not _capture_id and len(slot) <= 1:
                 matches = slot if key else c.execute(
                     f"SELECT * FROM memories m WHERE scope=? AND content_hash IN (?,?) AND kind=? AND {active}",
                     [scope, h, T.legacy_sync_hash(content), kind, *active_params],
@@ -937,10 +940,15 @@ class MemoryStore:
                         _expires_at = min(expiries)
                         _expires_specified = True
             if replaces:
-                row = c.execute(f"SELECT id, expires_at FROM memories m WHERE id=? AND (scope=? OR ?) AND {active}",
+                row = c.execute(f"SELECT id, key, expires_at FROM memories m WHERE id=? AND (scope=? OR ?) AND {active}",
                                 [replaces, scope, int(bool(_any_scope)), *active_params]).fetchone()
                 if row is None:
                     raise KeyError(f"no active memory {replaces!r}")
+                # An inferred successor continues the same named fact. Explicit
+                # replacements can deliberately remove or change the key.
+                if (refined or correction) and row["key"] and not row["key"].startswith("block."):
+                    if not scrub_secrets or not _secrets.contains_secret(row["key"]):
+                        key = row["key"]
                 if ttl_days is None and not _expires_specified and row["expires_at"] is not None:
                     _expires_at, _expires_specified = row["expires_at"], True
                 replaced.append(row["id"])
@@ -2109,13 +2117,13 @@ class MemoryStore:
 
         now = self._read_time() if as_of is None else as_of
         tw = _temporal.parse_time_window(query, now) if w.temporal > 0 else None
-        scored = self._rank_once(query, stored_where, stored_params, n, now, tw, explain)
+        scored = self._rank_once(query, stored_where, stored_params, n, now, tw, explain, filtered=bool(extra))
         if subs and scored:
             by_id = {m.id: m for m in scored}
             top_full = scored[0].score or 1.0
             sub_n = max(30, k * 2)
             for sq in subs:
-                smems = self._rank_once(sq, stored_where, stored_params, sub_n, now, tw, explain)
+                smems = self._rank_once(sq, stored_where, stored_params, sub_n, now, tw, explain, filtered=bool(extra))
                 if not smems:
                     continue
                 top_sub = smems[0].score or 1.0
@@ -2482,6 +2490,8 @@ class MemoryStore:
         now: float,
         tw: _temporal.TimeWindow | None,
         explain: bool,
+        *,
+        filtered: bool,
     ) -> list[Memory]:
         w = self.w
         # Each channel yields {id: raw_score}; scores are normalized per channel (score / channel max)
@@ -2513,6 +2523,9 @@ class MemoryStore:
                     # Only after scope lookup has synchronized peer purges.
                     if not self._tx_depth:
                         stats = self._stats_cache.get(self._stats_slot(base_where, base_params))
+                        # Few tag or kind matches can still require scanning the entire project.
+                        if filtered and stats is not None:
+                            stats.skip_trigram_scan = True
                     channels["fts"] = _fallback_scores(
                         stats, "fts", self._fallback_bm25, base_where, base_params, n, fq, query,
                         stats.total if stats else 0, stats.dense if stats else False)
@@ -2623,26 +2636,45 @@ class MemoryStore:
         return {mid: local[mid] for mid in top_ids}
 
     def _trigram_scores(self, tq, idx, base_where, base_params, n, *, stats=None):
+        if stats is not None and stats.total < 20 and not stats.skip_trigram_scan and tq.isascii():
+            # One visible scan avoids probing global posting lists for each gram.
+            # Keep using FTS5 for this snapshot if notes are long or none are ASCII.
+            docs = self._short_trigram_docs(base_where, base_params)
+            if docs is not None:
+                return self._score_trigrams(base_where, base_params, n, tq, idx, self.w.min_trigram_overlap, docs)
+            stats.skip_trigram_scan = True
         return _fallback_scores(
             stats, "trigram", self._score_trigrams, base_where, base_params, n, tq, idx, self.w.min_trigram_overlap)
 
-    def _score_trigrams(self, base_where, base_params, n, tq, idx, threshold):
+    def _short_trigram_docs(self, where, params):
+        rows = self._conn.execute(
+            "SELECT m.rowid, m.id, CASE WHEN length(CAST(m.content AS BLOB)) <= 1024 THEN m.content END "
+            f"FROM memories m WHERE {where}", params)
+        docs = []
+        for rid, mid, text in rows:
+            if text is None:
+                return None
+            docs.append((rid, mid, text.lower() if text.isascii() and "\0" not in text else None))
+        return docs if any(lower is not None for _, _, lower in docs) else None
+
+    def _score_trigrams(self, base_where, base_params, n, tq, idx, threshold, docs=None):
         grams = list(dict.fromkeys(tq.split(" OR ")))
         need = max(1, math.ceil(threshold * len(grams) - 1e-9))
         hits = []
         native_grams = grams
         if idx is not None and idx.total >= 64 and tq.isascii() and len(grams) < 256:
             hits, native = idx.trigram_hits([g[1:-1] for g in grams], need, n)
-        elif idx is not None and tq.isascii():
+        elif (idx is not None or docs is not None) and tq.isascii():
+            if idx is not None:
+                docs = ((rid, doc.mid, doc.ascii_lower) for rid, doc in idx.docs.items())
             # Each ASCII phrase is one three-character token. FTS5 gives a
             # document one vote for substring membership, regardless of frequency.
             needles = [g[1:-1] for g in grams]
             max_misses = len(needles) - need
             native = []
-            for rid, doc in idx.docs.items():
-                lower = doc.ascii_lower
+            for rid, mid, lower in docs:
                 if lower is None:
-                    native.append((rid, doc.mid))
+                    native.append((rid, mid))
                     continue
                 misses = 0
                 for gram in needles:
@@ -2651,7 +2683,7 @@ class MemoryStore:
                         if misses > max_misses:
                             break
                 else:
-                    hits.append((misses - len(needles), rid, doc.mid))
+                    hits.append((misses - len(needles), rid, mid))
             native.sort()
         elif idx is not None:
             native = sorted((rid, doc.mid) for rid, doc in idx.docs.items())
