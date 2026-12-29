@@ -1,6 +1,7 @@
 import {mkdirSync, readdirSync, readFileSync, writeFileSync} from 'node:fs';
 import {dirname, resolve} from 'node:path';
-import {pathToFileURL} from 'node:url';
+import {benchmarkSchema, card, jsonLd, poster, SITE} from './schema.mjs';
+import {seasonal, seasonKey, renderHome, pages, renderPage, HOME_FAQ, WHAT_IS, RELEASE} from '../dist-server/entry-server.js';
 
 const root = resolve(import.meta.dirname, '..');
 const templatePath = resolve(root, 'dist/index.html');
@@ -11,15 +12,6 @@ if (!template.includes(rootMarker)) {
   throw new Error('dist/index.html does not contain the expected empty React root');
 }
 
-const serverEntry = pathToFileURL(resolve(root, 'dist-server/entry-server.js')).href;
-const {
-  seasonal, seasonKey, renderHome, renderCompare, renderBenchmarks, renderQuestions, renderAnswer,
-  renderPricing, renderVsMem0, renderAlternatives,
-  ANSWERS, FAQ, HOME_FAQ, WHAT_IS, RELEASE, ARCH_TABLES, BENCH_FAQ, PARTS, REPRO,
-  PRICING_FAQ, VS_MEM0_FAQ, ALTERNATIVES_FAQ,
-} = await import(serverEntry);
-const card = seasonal ? 'og-winter.png' : 'og-card.png';
-const poster = seasonal ? 'winter-north-pier.webp' : 'north-pier.webp';
 if (seasonal) {
   // Set before first paint, so a visitor who turned Christmas off never sees it flash.
   template = template.replace('<head>', `<head>\n<script>try{if(sessionStorage.getItem('${seasonKey}')==='default')throw 0;document.documentElement.setAttribute('data-christmas','')}catch(e){if(e!==0)document.documentElement.setAttribute('data-christmas','')}</script>`);
@@ -43,116 +35,17 @@ function replaceAllOnce(html, pairs, page) {
   return out;
 }
 
-const SITE = 'https://www.raitox.tech/teresis';
-const HOME_URL = SITE;
-const COMPARE_URL = `${SITE}/compare`;
-const GITHUB = 'https://github.com/raitoxlol/teresis';
 const homeTitle = template.match(/<title>([^<]+)<\/title>/)?.[1];
 const homeDescription = template.match(/<meta name="description" content="([^"]+)">/)?.[1];
 if (!homeTitle || !homeDescription) throw new Error('Missing home page title or description');
-const pageUrls = new Set([HOME_URL]);
+const pageUrls = new Set([SITE]);
 const BENCHMARKS_URL = `${SITE}/benchmarks`;
-const BENCHMARKS_MODIFIED = '2026-12-27';
-const stripTicks = (text) => text.replace(/`/g, '');
-const FEATURES = [
-  'Local SQLite FTS5 search with no model or API key',
-  'Zero LLM calls when saving a memory',
-  ...PARTS.map((part) => `${part.title}: ${stripTicks(part.facts.join('; '))}`),
-  'MCP server for Claude Code, Codex and Cursor; memory provider for Hermes Agent',
-];
-
-// One graph per page: the page itself, plus the application and its source code, which keep
-// stable ids so both pages describe the same entities.
-function jsonLd({url, name, description, faq, extra = []}) {
-  const graph = [
-    {
-      '@type': 'WebPage',
-      '@id': `${url}#webpage`,
-      url,
-      name,
-      description,
-      inLanguage: 'en',
-      about: {'@id': `${HOME_URL}#software`},
-    },
-    {
-      '@type': 'SoftwareApplication',
-      '@id': `${HOME_URL}#software`,
-      name: 'Teresis',
-      alternateName: 'Teresis (AI agent memory)',
-      description: 'Teresis is a free, open-source memory provider for Hermes Agent and an MCP server for Claude Code, Codex and Cursor. It saves facts and their history in local SQLite without an LLM call.',
-      url: HOME_URL,
-      applicationCategory: 'DeveloperApplication',
-      operatingSystem: 'Linux, macOS',
-      softwareRequirements: 'Python 3.10 or later',
-      license: 'https://www.apache.org/licenses/LICENSE-2.0',
-      isAccessibleForFree: true,
-      offers: {'@type': 'Offer', price: 0, priceCurrency: 'USD'},
-      image: `${SITE}/${card}`,
-      softwareVersion: RELEASE.version.replace(/^v/, ''),
-      dateModified: RELEASE.date,
-      downloadUrl: RELEASE.pypi,
-      installUrl: `${HOME_URL}#install`,
-      sameAs: [GITHUB, 'https://pypi.org/project/teresis/', 'https://hermesagent.com/marketplace/teresis'],
-      featureList: FEATURES,
-    },
-    {
-      '@type': 'SoftwareSourceCode',
-      '@id': `${GITHUB}#source`,
-      name: 'Teresis',
-      description: 'Source code for Teresis, a local, zero-dependency long-term memory provider for AI agents: one SQLite file with FTS5, optional offline ONNX vectors behind a 50 ms lexical fallback, a zero-LLM evidence graph, memory branches and an MCP server.',
-      codeRepository: GITHUB,
-      url: GITHUB,
-      programmingLanguage: 'Python',
-      runtimePlatform: 'Python 3.10+',
-      license: 'https://www.apache.org/licenses/LICENSE-2.0',
-      targetProduct: {'@id': `${HOME_URL}#software`},
-    },
-  ];
-  if (url === HOME_URL) {
-    graph.push({
-      '@type': 'VideoObject',
-      '@id': `${SITE}#release`,
-      name: 'Teresis 0.7 · Friday or Saturday?',
-      description: 'Compare an Atlas checkpoint, ask where to meet and open the cited record to see which time changed.',
-      thumbnailUrl: `${SITE}/release/${poster}`,
-      contentUrl: `${SITE}/release/teresis-0.7.0.mp4`,
-      uploadDate: '2026-12-13',
-      duration: 'PT33S',
-      inLanguage: 'en',
-      about: {'@id': `${SITE}#software`},
-    });
-  }
-  if (url !== HOME_URL) {
-    graph[0].breadcrumb = {'@id': `${url}#breadcrumb`};
-    graph.push({
-      '@type': 'BreadcrumbList',
-      '@id': `${url}#breadcrumb`,
-      itemListElement: [
-        {'@type': 'ListItem', position: 1, name: 'Teresis', item: HOME_URL},
-        {'@type': 'ListItem', position: 2, name, item: url},
-      ],
-    });
-  }
-  graph.push(...extra);
-  if (faq) {
-    graph.push({
-      '@type': 'FAQPage',
-      '@id': `${url}#faq`,
-      url,
-      isPartOf: {'@id': `${url}#webpage`},
-      mainEntity: (Array.isArray(faq) ? faq : [faq]).map((item) => ({'@type': 'Question', name: item.question, acceptedAnswer: {'@type': 'Answer', text: item.answer}})),
-    });
-  }
-  const json = JSON.stringify({'@context': 'https://schema.org', '@graph': graph}).replace(/</g, '\\u003c');
-  return `<script type="application/ld+json">${json}</script>`;
-}
-
 function addHead(html, markup) {
   if (!html.includes('</head>')) throw new Error('missing </head>');
   return html.replace('</head>', `${markup}\n</head>`);
 }
 
-const homeHtml = addHead(inject(template, renderHome()), jsonLd({url: HOME_URL, name: homeTitle, description: homeDescription, faq: asFaq([WHAT_IS, ...HOME_FAQ])}));
+const homeHtml = addHead(inject(template, renderHome()), jsonLd({url: SITE, name: homeTitle, description: homeDescription, faq: asFaq([WHAT_IS, ...HOME_FAQ])}));
 writeFileSync(templatePath, homeHtml);
 
 const escapeAttr = (text) => text.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
@@ -178,8 +71,8 @@ function staticPage({slug, title, description, appHtml, faq, copy, extra}) {
     [`<meta property="og:title" content="${homeTitle}">`, `<meta property="og:title" content="${t}">`],
     [`<meta name="twitter:title" content="${homeTitle}">`, `<meta name="twitter:title" content="${t}">`],
     [`<meta name="twitter:description" content="${homeDescription}">`, `<meta name="twitter:description" content="${d}">`],
-    [`<link rel="canonical" href="${HOME_URL}">`, `<link rel="canonical" href="${url}">`],
-    [`<meta property="og:url" content="${HOME_URL}">`, `<meta property="og:url" content="${url}">`],
+    [`<link rel="canonical" href="${SITE}">`, `<link rel="canonical" href="${url}">`],
+    [`<meta property="og:url" content="${SITE}">`, `<meta property="og:url" content="${url}">`],
   ], slug);
   html = addHead(html, jsonLd({url, name: title, description, faq, extra}));
   const before = html;
@@ -204,152 +97,47 @@ function staticPage({slug, title, description, appHtml, faq, copy, extra}) {
   return path;
 }
 
-const compareTitle = 'Teresis vs Mem0, Zep, Basic Memory and Hermes memory plugins';
-const compareDescription = 'Compare free local agent memory with hosted tools. See which tools store notes, track changing facts or extract memories, with two retrieval tests.';
-const comparePath = staticPage({slug: 'compare', title: compareTitle, description: compareDescription, appHtml: renderCompare()});
-
-// Each architecture table is a Dataset whose distribution is the write-up it was copied from, and
-// the page is a TechArticle whose reproduction steps are a HowTo, so answer engines can cite both.
-const benchmarksTitle = 'Teresis benchmarks: calibrated SQLite hybrid and experimental mmap';
-const benchmarksDescription = 'Teresis LoCoMo10 and RULER retrieval benchmarks, including 75.52% calibrated SQLite hybrid recall and the opt-in mmap engine’s latency, disk use and recovery trade-offs.';
-const benchmarksExtra = [
-  {
-    '@type': 'TechArticle',
-    '@id': `${BENCHMARKS_URL}#article`,
-    headline: benchmarksTitle,
-    description: benchmarksDescription,
-    url: BENCHMARKS_URL,
-    inLanguage: 'en',
-    dateModified: BENCHMARKS_MODIFIED,
-    isPartOf: {'@id': `${BENCHMARKS_URL}#webpage`},
-    about: {'@id': `${HOME_URL}#software`},
-    proficiencyLevel: 'Expert',
-    dependencies: 'Linux, Python 3.12, fastembed 0.10.0, onnxruntime 1.32.0, numpy 2.5.5',
-    hasPart: ARCH_TABLES.map((table) => ({'@id': `${BENCHMARKS_URL}#${table.id}`})),
-    citation: [...new Set(ARCH_TABLES.map((table) => table.source.href))],
-  },
-  ...ARCH_TABLES.map((table) => ({
-    '@type': 'Dataset',
-    '@id': `${BENCHMARKS_URL}#${table.id}`,
-    name: `Teresis: ${table.title}`,
-    description: stripTicks([
-      table.note,
-      ...table.rows.map(({label, cells}) => `${label}: ${cells.map((value, index) => `${table.columns[index + 1]}: ${value}`).join('; ')}.`),
-    ].join(' ')),
-    url: `${BENCHMARKS_URL}#${table.id}`,
-    creator: {'@type': 'Organization', name: 'Teresis contributors', url: GITHUB},
-    license: 'https://www.apache.org/licenses/LICENSE-2.0',
-    isAccessibleForFree: true,
-    isBasedOn: table.source.href,
-    variableMeasured: table.columns.slice(1),
-    measurementTechnique: table.repro ? stripTicks(REPRO.find((step) => step.id === table.repro).code) : table.source.href,
-    distribution: {'@type': 'DataDownload', encodingFormat: 'text/markdown', contentUrl: table.source.href},
-  })),
-  {
-    '@type': 'HowTo',
-    '@id': `${BENCHMARKS_URL}#reproduce`,
-    name: 'Reproduce the Teresis offline benchmarks',
-    url: `${BENCHMARKS_URL}#reproduce`,
-    tool: ['Python 3.12', 'SQLite FTS5', 'BGE-small ONNX (BAAI/bge-small-en-v1.5)'],
-    step: REPRO.map((step, index) => ({
-      '@type': 'HowToStep',
-      position: index + 1,
-      name: step.label,
-      url: `${BENCHMARKS_URL}#${step.id}`,
-      text: step.code,
-    })),
-  },
-];
-const benchmarksPath = staticPage({
-  slug: 'benchmarks',
-  title: benchmarksTitle,
-  description: benchmarksDescription,
-  appHtml: renderBenchmarks(),
-  faq: asFaq(BENCH_FAQ),
-  copy: true,
-  extra: benchmarksExtra,
-});
-const questionsPath = staticPage({
-  slug: 'questions',
-  title: 'Teresis pricing, installation, privacy and supported agents',
-  description: 'Teresis costs $0. Learn what runs locally, when model costs apply and how to set up Hermes Agent, Claude Code, Codex or Cursor.',
-  appHtml: renderQuestions(),
-  faq: asFaq(FAQ),
-});
-
-const pricingPath = staticPage({
-  slug: 'pricing',
-  title: 'Teresis (AI agent memory) pricing: $0 and open source',
-  description: `Teresis costs $0 under Apache 2.0 and version ${RELEASE.version.slice(1)} is on PyPI. There is no subscription or hosted tier. See when third-party model or embedding charges can apply.`,
-  appHtml: renderPricing(),
-  faq: asFaq(PRICING_FAQ),
-});
-
-const vsMem0Path = staticPage({
-  slug: 'vs-mem0',
-  title: 'Teresis vs Mem0: local memory, extraction and retrieval',
-  description: 'Compare Teresis with Mem0 OSS and hosted Mem0. See what the LoCoMo10 and LongMemEval retrieval tests measured and what they did not.',
-  appHtml: renderVsMem0(),
-  faq: asFaq(VS_MEM0_FAQ),
-});
-
-const alternativesPath = staticPage({
-  slug: 'alternatives',
-  title: 'Open-source local alternatives to Mem0, Zep and Basic Memory',
-  description: 'Find an open-source tool for local AI agent memory. Compare versioned facts, Markdown notes and temporal graphs, with offline LoCoMo10 results.',
-  appHtml: renderAlternatives(),
-  faq: asFaq(ALTERNATIVES_FAQ),
-});
-
-const checks = [
-  [templatePath, 'Tell Hermes once'],
-  [templatePath, `"softwareVersion":"${RELEASE.version.slice(1)}","dateModified":"${RELEASE.date}","downloadUrl":"${RELEASE.pypi}"`],
-  [comparePath, 'How does Teresis compare with other memory tools?'],
-  [benchmarksPath, 'LoCoMo retrieval'],
-  [benchmarksPath, 'Offline hybrid retrieval on LoCoMo'],
-  [benchmarksPath, '1,160/1,536 (75.52%)'],
-  [benchmarksPath, '24.5 / 53.0 ms'],
-  [benchmarksPath, '23.9 MiB'],
-  [benchmarksPath, '1,120/1,536 (72.9%)'],
-  [benchmarksPath, '<td>99/100</td>'],
-  [benchmarksPath, '<td>66/100</td>'],
-  ...REPRO.map((step) => [benchmarksPath, escapeAttr(step.code).replace(/'/g, '&#x27;')]),
-  [questionsPath, 'Does Teresis send my data anywhere?'],
-  [pricingPath, 'Pricing FAQ'],
-  [pricingPath, '<code>pip install teresis</code>'],
-  [vsMem0Path, 'What did the retrieval tests find?'],
-  [vsMem0Path, '75.52%'],
-  [alternativesPath, 'Offline LoCoMo10 retrieval results'],
-  [alternativesPath, '75.52%'],
-];
-for (const page of ANSWERS) {
-  const answer = page.answer.join(' ').replace(/`/g, '');
-  const path = staticPage({
-    slug: page.slug,
-    title: page.title,
-    description: page.description,
-    appHtml: renderAnswer(page.slug),
-    faq: {question: page.question, answer},
-    copy: true,
-  });
-  checks.push([path, escapeAttr(page.command.code).replace(/'/g, '&#x27;')]);
-}
-
-for (const [file, needle] of checks) {
+function checkPage(file, url, expected) {
   const html = readFileSync(file, 'utf8');
-  if (!html.includes(needle)) throw new Error(`${file} is missing expected prerendered text: ${needle}`);
+  const canonical = `<link rel="canonical" href="${url}">`;
+  for (const needle of [canonical, ...expected]) {
+    if (!html.includes(needle)) throw new Error(`${file} is missing expected prerendered text: ${needle}`);
+  }
+  const graph = JSON.parse(html.match(/<script type="application\/ld\+json">([^<]+)<\/script>/)[1])['@graph'];
+  if (graph.find(node => node['@type'] === 'WebPage')?.url !== url) throw new Error(`Wrong WebPage URL for ${file}`);
+  return graph;
 }
 
-const benchmarkSchema = readFileSync(benchmarksPath, 'utf8').match(/<script type="application\/ld\+json">([^<]+)<\/script>/);
-const datasets = JSON.parse(benchmarkSchema[1])['@graph'].filter((node) => node['@type'] === 'Dataset');
-for (const [id, expected] of [
-  ['calibrated-hybrid', ['75.52%']],
-  ['mmap-scale', ['24.5', '23.9 MiB']],
-  ['mmap-retrieval', ['72.9%', '99/100', '66/100']],
-]) {
-  const dataset = datasets.find((node) => node['@id'] === `${BENCHMARKS_URL}#${id}`);
-  if (!dataset || !expected.every((value) => dataset.description.includes(value))) {
-    throw new Error(`Missing benchmark Dataset results for ${id}`);
+checkPage(templatePath, SITE, [
+  'Tell Hermes once',
+  `"softwareVersion":"${RELEASE.version.slice(1)}","dateModified":"${RELEASE.date}","downloadUrl":"${RELEASE.pypi}"`,
+]);
+for (const page of pages) {
+  const {slug, title, description, faq, commands = [], expected = []} = page;
+  const file = staticPage({
+    slug, title, description, appHtml: renderPage(page),
+    faq: faq && asFaq(faq),
+    copy: commands.length > 0,
+    extra: slug === 'benchmarks' ? benchmarkSchema({title, description, url: BENCHMARKS_URL}) : [],
+  });
+  const graph = checkPage(file, `${SITE}/${slug}`, [
+    ...expected,
+    ...commands.map(code => escapeAttr(code).replace(/'/g, '&#x27;')),
+  ]);
+  if (slug === 'benchmarks') checkDatasets(graph);
+}
+
+function checkDatasets(graph) {
+  const datasets = graph.filter(node => node['@type'] === 'Dataset');
+  for (const [id, expected] of [
+    ['calibrated-hybrid', ['75.52%']],
+    ['mmap-scale', ['24.5', '23.9 MiB']],
+    ['mmap-retrieval', ['72.9%', '99/100', '66/100']],
+  ]) {
+    const dataset = datasets.find((node) => node['@id'] === `${BENCHMARKS_URL}#${id}`);
+    if (!dataset || !expected.every((value) => dataset.description.includes(value))) {
+      throw new Error(`Missing benchmark Dataset results for ${id}`);
+    }
   }
 }
 
@@ -382,8 +170,13 @@ if (listed.length !== pageUrls.size || [...pageUrls].some((url) => !listed.inclu
 }
 for (const file of ['llms.txt', 'llms-full.txt']) {
   const text = readFileSync(resolve(root, 'dist', file), 'utf8');
+  if (file === 'llms.txt') {
+    const links = new Set([...text.matchAll(/\]\((https?:[^)]+)\)/g)].map(match => match[1]));
+    for (const url of pageUrls) {
+      if (!links.has(url)) throw new Error(`Missing discovery link in llms.txt: ${url}`);
+    }
+  }
   if (!text.includes(RELEASE.url) || !text.includes(RELEASE.date)) throw new Error(`Update the release link in ${file} to ${RELEASE.version}`);
 }
 
-const builtPages = [...new Set(checks.map(([file]) => file.replace(`${root}/`, '')))];
-console.log(`Prerendered ${builtPages.length} pages: ${builtPages.join(', ')}`);
+console.log(`Prerendered ${pageUrls.size} pages: ${[...pageUrls].join(', ')}`);
