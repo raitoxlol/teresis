@@ -8,8 +8,12 @@ from typing import Any, Iterable
 
 def scope_chain(scope: str) -> list[str]:
     """'project/teresis/agent-a' -> ['project/teresis/agent-a', 'project/teresis', 'project', 'global']."""
-    parts = [p for p in scope.strip("/").split("/") if p]
-    chain = ["/".join(parts[:i]) for i in range(len(parts), 0, -1)]
+    # Writes trim only outer slashes. Never turn project//a into its sibling project/a.
+    path = scope.strip("/")
+    chain = []
+    while path:
+        chain.append(path)
+        path = path.rpartition("/")[0].rstrip("/")
     if "global" not in chain:
         chain.append("global")
     return chain
