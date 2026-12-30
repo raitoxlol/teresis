@@ -51,6 +51,21 @@ class IndexedReads(unittest.TestCase):
                 finally:
                     s._conn.set_progress_handler(None, 0)
 
+    def test_current_key_lookup_skips_retired_versions(self):
+        s = self.s
+        s.import_({"id": f"v{i}", "scope": "project/a", "key": "port",
+                   "content": f"Port {i}", "created_at": i + 1,
+                   "superseded_by": f"v{i + 1}" if i < 1000 else None}
+                  for i in range(1001))
+        s.remember("Port 5500", scope="project/b", key="port")
+        with MemoryStore(self.db, embedder=None, reranker=None) as reader:
+            reader._conn.set_progress_handler(lambda: 1, 3000)
+            try:
+                self.assertEqual(reader.resolve_uri("memory://project/a/port").id, "v1000")
+            finally:
+                reader._conn.set_progress_handler(None, 0)
+            self.assertEqual(len(reader.history(scope="project/a", key="port")), 1001)
+
     def test_keyed_facts_merge_inherited_scopes_before_limit(self):
         s = self.s
         s.import_({"id": f"r{i:04}", "scope": "project", "content": f"Reading {i}",

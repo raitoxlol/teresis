@@ -61,6 +61,21 @@ class EvidenceGraphTests(unittest.TestCase):
         self.assertEqual(self.edges(), {(last, basis, G.DERIVED)})
         self.assertEqual([m.id for m in self.store.history(first)], [first, second, last])
 
+    def test_only_live_fact_skips_inference_but_keeps_its_named_source(self):
+        basis = self.put("Kestrel listens on port 4400", key="port")
+        self.store.remember("Kestrel listens on port 5500", scope="other", key="port")
+        statements = []
+        self.store._conn.set_trace_callback(statements.append)
+        try:
+            latest = self.put("Kestrel listens on port 6600", key="port", meta={"derived_from": basis})
+        finally:
+            self.store._conn.set_trace_callback(None)
+        self.assertFalse(any("bm25(memories_fts)" in sql for sql in statements))
+        self.assertEqual(self.edges(), {(latest, basis, G.DERIVED)})
+        self.put("Old health check", key="check")
+        probe = self.put("The Kestrel health check probes port 6600 every minute", key="check")
+        self.assertIn((probe, latest, G.DEPENDS), self.edges())
+
     def test_shortest_possible_inferred_edges(self):
         numeric = self.put("4400 is 4400", key="port")
         probe = self.put("Kestrel probes 4400", key="probe")

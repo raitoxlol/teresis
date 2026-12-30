@@ -60,6 +60,8 @@ _ACTIVE = "WHERE superseded_by IS NULL AND deleted_at IS NULL"
 _CONTEXT_KIND = "(kind NOT IN ('episode', 'candidate'))"
 _READ_INDEXES = {
     "ix_mem_scope_active": f"(scope) {_ACTIVE}",
+    # The full key index also contains every retired version needed by history.
+    "ix_mem_live_key": f"(scope, key) {_ACTIVE} AND key IS NOT NULL",
     "ix_mem_superseded": "(superseded_by, created_at) WHERE superseded_by IS NOT NULL",
     "ix_mem_episode_time": "(scope, created_at) WHERE kind='episode'",
     # Historical snapshots also need rows deleted or superseded after the cutoff.
@@ -81,19 +83,22 @@ def _has_link_explicit(conn: sqlite3.Connection) -> bool:
     return any(row[1] == "explicit" for row in conn.execute("PRAGMA table_info(memory_entities)"))
 
 
-def _read_indexes(conn: sqlite3.Connection) -> None:
+def _read_indexes(conn: sqlite3.Connection) -> bool:
+    """Install optional read indexes and report whether the explicit column exists."""
     existing = {row[1] for row in conn.execute("PRAGMA index_list(memories)")}
     for name, definition in _READ_INDEXES.items():
         if name not in existing:
             conn.execute(f"CREATE INDEX IF NOT EXISTS {name} ON memories{definition}")
     # Older stores may still need the per-link explicit column added on open.
-    if _has_link_explicit(conn):
+    has_explicit = _has_link_explicit(conn)
+    if has_explicit:
         conn.execute("CREATE INDEX IF NOT EXISTS ix_me_explicit ON memory_entities(entity_key) WHERE explicit")
     # Keep the display index out of evidence ranking. Every TEXT subject sorts
     # at or after '', but unlike IS NOT NULL this condition survives SQLite's
     # simplification of predicates on NOT NULL columns.
     conn.execute("CREATE INDEX IF NOT EXISTS ix_rel_browse ON relations(scope, predicate, subject, object, evidence_id)"
                  " WHERE subject >= ''")
+    return has_explicit
 
 
 SCHEMA = """

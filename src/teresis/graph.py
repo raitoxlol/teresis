@@ -113,7 +113,12 @@ def link(c: sqlite3.Connection, new_id: str, content: str, scope: str, kind: str
             edges.append((r[0], DERIVED, 1.0))
     if kind not in _SKIP_KINDS:
         terms = T.term_set(content)
-        if _can_depend(content, terms):
+        # A correction may leave only the new fact in this scope. Avoid ranking
+        # its retired versions in FTS, without dropping explicit edges above.
+        if _can_depend(content, terms) and (not skip or c.execute(
+            "SELECT 1 FROM memories WHERE scope=? AND superseded_by IS NULL"
+            " AND deleted_at IS NULL AND id<>? LIMIT 1", [scope, new_id]
+        ).fetchone()):
             toks = list(dict.fromkeys(T.tokens(content)))[:12]
             fq = " OR ".join('"' + t.replace('"', '""') + '"' for t in toks)
             try:

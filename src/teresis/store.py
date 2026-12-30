@@ -18,7 +18,7 @@ from weakref import WeakValueDictionary
 from bisect import bisect_right
 from collections import Counter, OrderedDict
 from concurrent.futures import Future, ThreadPoolExecutor
-from contextlib import AbstractContextManager, ExitStack, contextmanager
+from contextlib import AbstractContextManager, ExitStack, contextmanager, nullcontext
 from contextvars import copy_context
 from copy import copy
 from dataclasses import dataclass, field, replace
@@ -473,13 +473,14 @@ class MemoryStore:
             c.execute("PRAGMA foreign_keys=ON")
             c.execute("PRAGMA secure_delete=ON")  # deleted pages are zeroed, not just unlinked
             c.execute(f"PRAGMA busy_timeout={int(self._busy * 1000)}")
+            has_explicit = False
             if version != SCHEMA_VERSION:
                 with self._lock:
                     c.execute("BEGIN IMMEDIATE")
                     try:
                         _ensure_openable(c, self.path)  # re-check under the same lock/transaction as DDL and stamp
                         _execute_schema(c, SCHEMA)
-                        _read_indexes(c)
+                        has_explicit = _read_indexes(c)
                         c.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
                     except BaseException:
                         if c.in_transaction:
@@ -489,7 +490,7 @@ class MemoryStore:
             else:
                 try:
                     c.execute("PRAGMA busy_timeout=0")
-                    _read_indexes(c)
+                    has_explicit = _read_indexes(c)
                 except sqlite3.OperationalError:
                     pass  # read-only or busy: the indexes are an optimisation only
                 finally:
@@ -501,7 +502,8 @@ class MemoryStore:
                 except sqlite3.DatabaseError as exc:  # damaged pages: stay up, every call reports the damage
                     log.warning("teresis database %s looks damaged (%s); continuing, run `teresis doctor`", self.path, exc)
             try:
-                _add_link_explicit(c)
+                if not has_explicit:
+                    _add_link_explicit(c)
                 self._link_explicit = True
             except sqlite3.DatabaseError:  # Busy or read-only. A writer must finish the upgrade.
                 self._link_explicit = False
@@ -841,7 +843,6 @@ class MemoryStore:
             from . import blocks
             blocks.check_length(content, blocks.budget(meta or {}))
         h = T.content_hash(content)
-        now = self.clock()
         session_id = _session_id(meta) if kind == "episode" else None
         contextual_embedding = bool(self.embedder and session_id is not None and not embedding_owner
                                     and not quarantine_only and _prepared_embedding is None)
@@ -856,16 +857,19 @@ class MemoryStore:
         elif contextual_embedding:
             vec = None
             if not self._in_write():
-                embedding_text = self._episode_embedding_text(content, scope, session_id, now, key=key or None,
-                                                              replaces=replaces)
+                embedding_text = self._episode_embedding_text(
+                    content, scope, session_id, self.clock(), key=key or None, replaces=replaces)
                 vec = self._embed_one(embedding_text)
         else:
             vec = self._embed_one(content)
-        active, active_params = self._active_sql("m")
 
         refined = False
         correction = None
         with self._write() as c:
+            # Another writer can commit while we embed or wait for the lock.
+            # Use one time for live predecessors, expiry and the new version.
+            now = self.clock()
+            active, active_params = _LIVE_SQL.format(a="m"), [now]
             if _capture_id:
                 if self._tombstoned(c, [_capture_id]):
                     return RememberResult(_capture_id, "withdrawn")
@@ -2117,24 +2121,26 @@ class MemoryStore:
 
         now = self._read_time() if as_of is None else as_of
         tw = _temporal.parse_time_window(query, now) if w.temporal > 0 else None
-        scored = self._rank_once(query, stored_where, stored_params, n, now, tw, explain, filtered=bool(extra))
-        if subs and scored:
-            by_id = {m.id: m for m in scored}
-            top_full = scored[0].score or 1.0
-            sub_n = max(30, k * 2)
-            for sq in subs:
-                smems = self._rank_once(sq, stored_where, stored_params, sub_n, now, tw, explain, filtered=bool(extra))
-                if not smems:
-                    continue
-                top_sub = smems[0].score or 1.0
-                for m in smems:
-                    sc = round(((m.score or 0.0) / top_sub) * top_full * w.sub_query, 6)
-                    if m.id not in by_id or sc > (by_id[m.id].score or 0.0):
-                        m.score = sc
-                        if explain and m.why is not None:
-                            m.why["sub_query"] = sq
-                        by_id[m.id] = m
-            scored = sorted(by_id.values(), key=lambda m: m.score or 0, reverse=True)
+        # A correction between ranking passes must not put both versions in the results.
+        with self._snapshot() if subs else nullcontext():
+            scored = self._rank_once(query, stored_where, stored_params, n, now, tw, explain, filtered=bool(extra))
+            if subs and scored:
+                by_id = {m.id: m for m in scored}
+                top_full = scored[0].score or 1.0
+                sub_n = max(30, k * 2)
+                for sq in subs:
+                    smems = self._rank_once(sq, stored_where, stored_params, sub_n, now, tw, explain, filtered=bool(extra))
+                    if not smems:
+                        continue
+                    top_sub = smems[0].score or 1.0
+                    for m in smems:
+                        sc = round(((m.score or 0.0) / top_sub) * top_full * w.sub_query, 6)
+                        if m.id not in by_id or sc > (by_id[m.id].score or 0.0):
+                            m.score = sc
+                            if explain and m.why is not None:
+                                m.why["sub_query"] = sq
+                            by_id[m.id] = m
+                scored = sorted(by_id.values(), key=lambda m: m.score or 0, reverse=True)
 
         rerank = not lexical_only and self.reranker and w.rerank > 0
         if rerank and not use_vectors and len(scored) > 1:
