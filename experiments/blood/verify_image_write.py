@@ -327,6 +327,20 @@ def run(seed, folder, program, seen):
     grow(few, rng, 100, 'few')
     assert same(folder, program, few.read_bytes(), None, 'few', seen) is None
 
+    # Fewer than 256 revisions. Crossing 16,384 new records alone must
+    # trigger a save, both from scratch and on top of a mapped index.
+    bulk = [command(b'write', f'bulk-{i}'.encode(),
+                    [entry(f'key-{j}'.encode(), b'bulk') for j in range(i, i + 1024)])
+            for i in range(0, 32768, 1024)]
+    previous = None
+    for end in (16, 32):
+        almost = bulk[:end - 1] + [
+            command(b'write', b'almost', [entry(f'last-{j}'.encode(), b'bulk') for j in range(1023)])]
+        assert same(folder, program, journal(almost), previous, 'bulk below', seen) == previous
+        saved = same(folder, program, journal(bulk[:end]), previous, 'bulk threshold', seen)
+        assert saved is not None and saved != previous
+        previous = saved
+
     # Parts of several MiB, which are written and summed a MiB at a time.
     large = prepare_alone(folder, 40000) / 'words.agent'
     held = same(folder, program, large.read_bytes(), None, 'large', seen)

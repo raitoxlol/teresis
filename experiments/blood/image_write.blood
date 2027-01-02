@@ -823,7 +823,11 @@ fn due(s: [u8], end: u64, revision: u64, corpus: Corpus) -> Option<Due> {
         at += 40 + n
     }
     let limit = std.num.clamp((revision - replayed) / 16, 256, 2048)
-    if replayed < limit { return .None }
+    // Bulk imports can replay many records in just a few revisions.
+    // Count only records beyond the mapped image, as Store does.
+    let mapped = if imaged { row_count(corpus.image, DOCS, DOC_ROW) } else { 0u64 }
+    let record_limit = std.num.max(16384u64, mapped / 16)
+    if replayed < limit && corpus.lengths.len() - mapped < record_limit { return .None }
     .Some(Due { marks, cut, imaged, snapshot })
 }
 

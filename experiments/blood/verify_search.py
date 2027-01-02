@@ -375,7 +375,7 @@ def fixed(folder):
                      ask(b'nope', 'red', as_of=9)],
               [main, [1, 2, 3, 4], [1, 2, 3, 4], [1], 'refused revision predates branch',
                [1, 2, 3, 4], main, 'refused future revision', 'refused unknown branch',
-               'refused unknown branch' if sys.platform == 'darwin' else 'refused future revision'])
+               'refused unknown branch'])
     # A merge brings the child's values and removes what the old ones built.
     data = journal(*chain, fork, put(b'w', b'a', 'red red', branch=b'side'), command(b'merge', b'm', target=b'side'))
     known(data, [ask(text='red'), ask(b'side', 'red'), ask(text='red', as_of=6)], [[5, 4], [5, 4], [1, 2, 3, 4]])
@@ -391,7 +391,7 @@ def fixed(folder):
         known(small_, [ask(text='red'), ask(b'side', 'red'), ask(text='red', as_of=max(floor - 1, 1)),
                        ask(text='red', as_of=floor), ask(text='red', as_of=9),
                        ask(b'nope', 'red', as_of=1)],
-              [[6], [1, 2, 3, 4], None, None, 'refused future revision', None])
+              [[6], [1, 2, 3, 4], None, None, 'refused future revision', 'refused unknown branch'])
         known(small_, [ask(b, 'red blue', as_of=r) for b in (b'main', b'side') for r in range(10)])
     # A checkpoint holds the postings, whatever the text says.
     two = journal(put(b'1', b'a', '東京都'), put(b'2', b'b', 'plain words'))
@@ -430,7 +430,7 @@ def fixed(folder):
     known(data, [ask(**near), ask(k=2, **near), ask(text='red', **near), ask(text='nothing', **near),
                  ask(text='...', **near), ask(k=0, **near), ask(text='red', k=1, **near)],
           [[1, 3, 2, 5], [1, 3], [1, 3, 2, 4, 5], [1, 3, 2, 5], [1, 3, 2, 5], [], [1]])
-    # Refusals, in the Store's order: the vector, the revision, the branch, the
+    # Refusals, in the Store's order: the vector, the branch, the revision, the
     # model and then the dimension, even when nothing is asked for.
     wrong = dict(vector=floats(1, 0, 0), model=b'x')
     known(data, [ask(b'nope', as_of=99, vector=floats(0, 0)), ask(b'nope', vector=floats(math.nan, 1)),
