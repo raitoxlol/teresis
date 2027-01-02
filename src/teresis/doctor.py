@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import shutil
 import stat
 import subprocess
@@ -235,10 +236,10 @@ def _without_codex_entry(data: dict[str, Any]) -> dict[str, Any]:
     return result
 
 
-def _claude_locals(data: Any) -> list[tuple[str, Launch, Any]]:
+def _claude_locals(data: Any, db: Path) -> list[tuple[str, Launch, Any]]:
     """Claude Code's local-scope Teresis launchers: ``projects[<path>].mcpServers.teresis`` in
     ``~/.claude.json`` (what a plain ``claude mcp add`` writes). Raises AmbiguousLauncher naming the
-    project when one cannot be read exactly."""
+    project when one cannot be read exactly or overrides the selected database."""
     projects = data.get("projects") if isinstance(data, dict) else None
     out = []
     for path, proj in (projects.items() if isinstance(projects, dict) else ()):
@@ -246,9 +247,27 @@ def _claude_locals(data: Any) -> list[tuple[str, Launch, Any]]:
         if entry is None:
             continue
         try:
-            out.append((str(path), _restriction(entry), entry))
+            launch = _restriction(entry)
         except AmbiguousLauncher as exc:
             raise AmbiguousLauncher(f"its project launcher for {path} is unclear: {exc}") from None
+        # A local server takes precedence over the user entry even without --client.
+        args = entry.get("args") if isinstance(entry, dict) else None
+        if not isinstance(args, list) or not all(isinstance(a, str) for a in args) or "serve" not in args:
+            raise AmbiguousLauncher(f"cannot verify the Teresis project launcher for {path}")
+        env = entry.get("env", {})
+        if not isinstance(env, dict) or not isinstance(env.get("TERESIS_DB", ""), str):
+            raise AmbiguousLauncher(f"invalid launcher environment for project {path}")
+        if not launch.db and env.get("TERESIS_DB") and not Path(env["TERESIS_DB"]).is_absolute():
+            raise AmbiguousLauncher(f"use an absolute TERESIS_DB path for project {path}")
+        try:
+            target = launch.db or _db_path(env.get("TERESIS_DB"))
+        except (OSError, RuntimeError, ValueError):
+            raise AmbiguousLauncher(f"cannot resolve the database for project {path}") from None
+        if target != db:
+            raise AmbiguousLauncher(
+                f"the project launcher for {path} uses {target}. To share memory, set "
+                f"`--db {shlex.quote(str(db))}` on that launcher and keep its client and scopes")
+        out.append((str(path), launch, entry))
     return out
 
 
@@ -353,9 +372,9 @@ def _write_json(client: Client, db: Path, *, dry_run: bool, remove: bool) -> str
     claude = client.id == "claude-code"
     try:
         launch = _target_launch(servers.get(SERVER_NAME), db)
-        locals_ = _claude_locals(data) if claude else []
+        locals_ = _claude_locals(data, db) if claude else []
     except AmbiguousLauncher as exc:
-        return f"failed: the Teresis launcher in {config} may restrict a client, but {exc}; nothing was changed"
+        return f"failed: {config}: {exc}; nothing was changed"
     if claude:
         named = sorted({lc.client for _, lc, _ in locals_ if lc.client})
         why = _claude_conflict(servers.get(SERVER_NAME), launch, locals_)
@@ -798,9 +817,9 @@ def _check_client(client: Client, db: Path) -> Check:
         return Check(name, False, f"{client.config}: {exc}")
     try:
         launch = _target_launch(entry, db)
-        locals_ = _claude_locals(data) if client.id == "claude-code" else []
+        locals_ = _claude_locals(data, db) if client.id == "claude-code" else []
     except AmbiguousLauncher as exc:
-        return Check(name, False, f"{client.config}: the Teresis launcher may restrict a client, but {exc}; "
+        return Check(name, False, f"{client.config}: {exc}; "
                      f"review it by hand (`teresis setup` will not rewrite it)")
     if locals_:
         why = _claude_conflict(entry, launch, locals_)
@@ -832,16 +851,6 @@ def _check_client(client: Client, db: Path) -> Check:
 
 def _local_problem(entry: Any, launch: Launch, db: Path) -> str | None:
     """Why a named Claude Code project launcher would not run as that client against ``db``."""
-    env = entry.get("env", {})
-    if not isinstance(env, dict) or not isinstance(env.get("TERESIS_DB", ""), str):
-        return "the launcher env must be an object"
-    try:
-        target = launch.db or _db_path(env.get("TERESIS_DB"))
-    except (OSError, RuntimeError, ValueError):
-        return "the launcher database path could not be resolved"
-    if target != db:
-        return (f"held to client {launch.client} but runs against {target}, not {db}; re-add it with "
-                f"`--db {db}` (setup does not edit project launchers)")
     command = entry.get("command")
     resolved = command if command and os.path.isabs(str(command)) else shutil.which(str(command or ""))
     if (entry.get("enabled", True) is not True or entry.get("disabled", False) is not False or entry.get("url")
