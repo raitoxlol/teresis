@@ -12,7 +12,7 @@ import json
 import re
 import sqlite3
 from collections import Counter
-from itertools import chain, islice
+from itertools import chain, islice, zip_longest
 from typing import TYPE_CHECKING
 
 from . import clients, lessons, rendering, secrets
@@ -90,7 +90,7 @@ def preview(memory: Memory) -> dict:
 
 
 class _Projection(ScopeFacts):
-    def _rows(self, recent):
+    def _linked_tasks(self):
         # A linked offer belongs in the guarded work list. Repeating it as an ordinary
         # fact can reintroduce a paused or superseded instruction on another page.
         from . import goals
@@ -101,6 +101,10 @@ class _Projection(ScopeFacts):
             linked = {r[0] for r in c.execute(
                 "SELECT t.task FROM goals g JOIN goal_tasks t ON t.goal=g.id WHERE g.scope=?", (self.scope,)
             )}
+        return linked
+
+    def _rows(self, recent):
+        linked = self._linked_tasks()
         for row in self._ordered(recent):
             if row["id"] not in linked:
                 yield row
@@ -135,7 +139,10 @@ class _Projection(ScopeFacts):
 
     def _visible(self, m):
         # Heuristic corrections suppress old facts only while the correction is visible.
-        return self.allows(m) and not any((fix := self.linked(mid)) and not fix.retired for mid in _corrections(m))
+        return self.allows(m) and not self._corrected(m)
+
+    def _corrected(self, m):
+        return any((fix := self.linked(mid)) and not fix.retired for mid in _corrections(m))
 
     def highlights(self, limit):
         for row in self._rows(limit):
@@ -180,6 +187,91 @@ class _Projection(ScopeFacts):
             for mid in path:
                 resolved[mid] = end
         return counts
+
+
+class BriefFacts(_Projection):
+    """Select a short return visit from one grant-checked snapshot, without a checkpoint."""
+
+    def visible_subject(self, mid):
+        # The inbox and decision queue have already checked liveness and scope.
+        # Unsupported subjects may appear by ID only, never as standing advice.
+        m = self.store.get(mid)
+        return m is not None and m.scope == self.scope and self.disclosable(m) and not self._corrected(m)
+
+    def _previous(self, m, excluded, item):
+        # Only compare one directly replaced value. Never jump across a gap,
+        # pick a side of a merge or bring an obsolete task back into the brief.
+        parents, total = self.store.predecessors(m.id, scope=self.scope, limit=1)
+        if total != 1:
+            return None
+        old = parents[0]
+        if (old.id in excluded or old.kind not in ("fact", "decision", "preference", "event")
+                or old.key != m.key or (old.expires_at is not None and old.expires_at <= self.now)
+                or not self._visible(old)):
+            return None
+        before = preview(old)
+        return before if before["content"] != item["content"] else None
+
+    def select(self, limit):
+        conn = self.store._conn
+        excluded = self._linked_tasks()
+        # An approved task and an offer beyond the inbox page are both still
+        # memories. Neither may reappear as a fresh to-do or standing decision.
+        if conn.execute("SELECT 1 FROM sqlite_master WHERE name='handoffs'").fetchone():
+            excluded.update(r[0] for r in conn.execute(
+                "SELECT h.task_id FROM handoffs h CROSS JOIN memories m ON m.id=h.task_id WHERE m.scope=?",
+                (self.scope,)))
+
+        groups = {name: [] for name in ("todo", "changed", "decision", "done", "context")}
+        # Look beyond the pinned/recent page for explicit work and revisions.
+        # Skip ordinary bodies in SQL. Read the scope's retained links once,
+        # including on older read-only databases without ix_mem_superseded.
+        rows = conn.execute("""
+            SELECT m.id, m.kind FROM memories m WHERE m.scope=? AND m.superseded_by IS NULL
+              AND m.deleted_at IS NULL AND (m.expires_at IS NULL OR m.expires_at>?)
+              AND (m.kind IN ('todo','done','decision') OR
+                   (m.kind IN ('fact','preference','event') AND m.id IN (
+                       SELECT superseded_by FROM memories WHERE scope=? AND superseded_by IS NOT NULL
+                       AND deleted_at IS NULL AND (expires_at IS NULL OR expires_at>?))))
+            ORDER BY m.created_at DESC, m.rowid DESC
+        """, (self.scope, self.now, self.scope, self.now))
+        for mid, kind in rows:
+            compare = kind not in ("todo", "done")
+            need_change = compare and len(groups["changed"]) <= limit
+            need_kind = kind in groups and len(groups[kind]) <= limit
+            if mid in excluded or not (need_change or need_kind):
+                continue
+            m = self.linked(mid)
+            if not m or self._corrected(m):
+                continue
+            item = preview(m)
+            old = self._previous(m, excluded, item) if compare else None
+            group = kind
+            if old:
+                item["outdated"] = old
+                group = "changed"
+            if group in groups and len(groups[group]) <= limit:
+                groups[group].append(dict(item, section=group))
+                excluded.add(mid)
+
+        for row in self._ordered(limit):
+            if row["id"] in excluded or row["kind"] in ("todo", "done", "decision"):
+                continue
+            if self._visible(m := Memory.from_row(row)):
+                item = preview(m)
+                # Overflow revisions must not jump ahead of newer pairs by
+                # taking a background slot without their earlier value.
+                if (len(groups["changed"]) > limit and m.kind in ("fact", "preference", "event")
+                        and self._previous(m, excluded, item)):
+                    continue
+                groups["context"].append(dict(item, section="context"))
+                if len(groups["context"]) > limit:
+                    break
+
+        # Give each category a place before filling spare slots with a second
+        # item. Preserve the selected order inside each category.
+        selected = [item for batch in zip_longest(*groups.values()) for item in batch if item]
+        return selected[:limit], len(selected) > limit
 
 
 def save(project: Project, name: str) -> dict:

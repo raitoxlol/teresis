@@ -30,7 +30,12 @@ class ScopeFacts:
                         else decisions.support_reader(store, self.now))
 
     def allows(self, m):
-        return (self.support(m.id) is not False and eligible_record(m.kind, m.source, m.meta)
+        return self.support(m.id) is not False and self.disclosable(m)
+
+    @staticmethod
+    def disclosable(m):
+        """Independent of support, so a blocker can cite a safe subject without quoting it."""
+        return (eligible_record(m.kind, m.source, m.meta)
                 and m.id and (re.fullmatch("[0-9a-f]{16}", m.id) or safe_label(m.id, 128) == m.id)
                 and provenance.injectable(m.kind, m.content, m.meta, m.source)[0])
 

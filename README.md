@@ -141,7 +141,12 @@ For a real project, [save a checkpoint and compare changes](docs/guide.md#return
 [review a draft from another agent](docs/guide.md#handing-a-task-to-another-client) or
 [check which decisions depend on a source](docs/guide.md#rechecking-decisions-after-a-source-changes).
 
-**Switch agents mid-task.** Run
+**Switch agents mid-task.** Run `teresis resume --brief -s project/atlas` or ask the
+next agent to call `memory_resume` with `{"scope":"project/atlas","brief":true}`.
+[See what changed and what is still open](docs/guide.md#pick-up-another-agents-work)
+from saved memories in the same SQLite database. No checkpoint or transcript needed.
+
+For the original conversation, run
 `teresis sessions sync` to index local Hermes, Claude Code and Codex conversations.
 Then use `teresis sessions recall --project "$PWD"` for recent requests and replies,
 or add a question to [follow the exchange across agents](docs/past-sessions.md#pick-up-work-in-another-agent).

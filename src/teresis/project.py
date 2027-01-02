@@ -100,23 +100,35 @@ class Project:
         from . import learning
         return learning.context(self, {"id": goal_id}, family=family, model=model, host=host, budget=budget, task=task)
 
-    def resume(self, *, since: str | None = None, limit: int = 5, include_goals: bool = True,
+    def resume(self, *, since: str | None = None, limit: int = 5, brief: bool = False, include_goals: bool = True,
                goal_model: str = "", goal_host: str = "") -> dict:
-        """Pins and recent work, optionally with changes. Named clients also see actionable receipts."""
+        """Resume from pins and recent work, a checkpoint, or a short cross-client brief."""
         if type(limit) is not int or not 1 <= limit <= 8:
             raise ValueError("limit must be an integer from 1 to 8")
+        if type(brief) is not bool:
+            raise ValueError("brief must be a boolean")
+        if brief and since is not None:
+            raise ValueError("choose either brief or since")
         with self._access() as writable:
             result = {"scope": self.scope, "as_of": self.store._read_time()}
             shown = set()
+            view = checkpoints.BriefFacts(self.store, self.scope) if brief else None
             if self.client:
                 states = decisions.live_states(self.store, [self.scope], now=result["as_of"])
-                blocked = decisions.review_queue(self.store, self.scope, limit=limit, states=states)
-                tasks = handoff.inbox(self.store, self.scope, self.client, writable=writable, limit=limit, states=states)
+                visible = view.visible_subject if view else None
+                subjects = {mid: ok for mid, ok in states.items() if not ok and visible(mid)} if visible else states
+                blocked = decisions.review_queue(self.store, self.scope, limit=limit, states=subjects)
+                tasks = handoff.inbox(self.store, self.scope, self.client, writable=writable, limit=limit,
+                                      states=states, visible=visible)
                 next_step = tasks.pop("next", None)
                 if blocked["items"]:
                     next_step = {"kind": "decision", "id": blocked["items"][0]["id"], "action": "inspect"}
                 result.update(blocked=blocked, handoffs=tasks, next=next_step)
                 shown.update(row["id"] for row in tasks["items"])
+            if view:
+                # Keep detailed goal reports and learning guidance in full resume.
+                highlights, more = view.select(limit)
+                return dict(result, brief=True, highlights=highlights, more=more)
             if since is not None:
                 changes = checkpoints.changes(self.store, self.scope, since, client=self.client, limit=limit)
                 result["changes"] = changes

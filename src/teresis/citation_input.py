@@ -9,7 +9,8 @@ from .rendering import INJECT_LEAD
 MAX_CHARS = 256 * 1024
 _INVALID = "expected a Teresis handover, cited answer or JSON reference list with IDs and revisions"
 _HEADER = re.compile(r"# Project (?:changes|handover) · `([^`]+)`")
-_PREVIEW = re.compile(r"^- (?:Pinned|Recent|Added|Edited|Revised) · ")
+# A brief's nested Outdated line is historical context, never a current claim.
+_PREVIEW = re.compile(r"^- (?:Pinned|Recent|Added|Edited|Revised|Open|Current|Decision|Reported done) · ")
 _FOOT = re.compile(r" · ID( \(encoded\))? `([^`]{1,1536})` · revision `([a-f0-9]{16})`$")
 _ANSWER = re.compile(r"^- \[((?:[^\\\]]|\\[\\\]])+)\] .* \(id ([\w./:@-]{1,128})\) · revision ([a-f0-9]{16})$")
 

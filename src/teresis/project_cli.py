@@ -22,6 +22,8 @@ def add_parsers(sub, common):
 
     resume = command("resume", "return to a project with current facts, changes and open work")
     resume.add_argument("--since", metavar="NAME", help="compare with this private checkpoint")
+    resume.add_argument("--brief", action="store_true",
+                        help="see decisions, revisions and recorded work without a checkpoint or detailed goals")
     resume.add_argument("--limit", type=int, default=5, help="items per section (1–8)")
 
     check = command("citations", "check cited IDs and revisions against one project")
@@ -105,7 +107,9 @@ def resume_text(report):
             lines.append(f"  [{item['id']}] {item['action']} · {title}")
     if "changes" in report:
         lines.append(changes_text(report["changes"]))
-    if report["highlights"]:
+    if report.get("brief"):
+        lines.extend(brief.selected_lines(report))
+    elif report["highlights"]:
         lines.append("Pinned and recent")
         lines.extend(f"  {'★ ' if item['pinned'] else ''}{_fact(item)}" for item in report["highlights"])
     elif "changes" not in report and not report.get("handoffs", {}).get("total"):
@@ -149,8 +153,11 @@ def run(project, args) -> int:
         result = _check_document(project, args.document)
         text = _citation_text(result)
     elif args.cmd == "resume":
-        result = project.resume(since=args.since, limit=args.limit)
+        result = project.resume(since=args.since, limit=args.limit, brief=args.brief)
         text = brief.resume_markdown(result) if args.markdown else resume_text(result)
+        if args.brief and result["highlights"] and not args.markdown:
+            client = f" --client {project.client}" if project.client else ""
+            text += f"\nInspect a source with teresis{client} get ID."
     elif args.cmd == "changes":
         result = project.changes(args.name, limit=args.limit, offset=args.offset)
         text = brief.changes_markdown(result) if args.markdown else changes_text(result)

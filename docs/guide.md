@@ -106,6 +106,39 @@ teresis blocks list -s project/atlas --no-inherit
 
 For recurring work, [keep a goal across agent switches](persistent-goals.md). Resume shows the current brief, task owner, reported progress and pending checks. The owner can transfer a task and review proposed guidance in Studio.
 
+### Pick up another agent's work
+
+Ask the next agent to call `memory_resume` with `{"scope":"project/atlas","brief":true}`.
+Both agents need access to the same SQLite database and exact project. Try it locally
+with a writer and a fresh read-only client in a disposable database.
+
+```bash
+export TERESIS_DB="$(mktemp -d)/atlas.db"
+teresis clients grant writer project/atlas --write
+teresis clients grant reader project/atlas
+teresis --client writer remember "Meet Friday at North Pier." -s project/atlas --kind decision --key departure
+teresis --client writer remember "Reserve ferry tickets." -s project/atlas --kind todo --key tickets
+teresis --client writer remember "Meet Saturday at North Pier." -s project/atlas --kind decision --key departure
+teresis --client writer remember "Two tickets reserved." -s project/atlas --kind done --key tickets
+teresis --client writer remember "Check the offline map." -s project/atlas --kind todo --key map
+teresis resume --brief --client reader -s project/atlas
+```
+
+Saturday is current, Friday is outdated, and only the map remains open. Use
+`teresis --client reader get ID` or `memory_get` with `{"ids":["ID"]}` to inspect a source.
+With `memory_remember`, save one `todo` per key and use `done` on that key with the
+reported result. Completion is self-reported. Ordinary prose never creates a task.
+
+The brief selects up to five current memories by default (`--limit` or `limit`, 1–8).
+It gives space to open work, changed values, decisions, completed work and background
+even when newer notes are pinned. Only a single visible, directly replaced value
+with the same key can appear as outdated. Missing comparisons say nothing about
+older history. Markdown and JSON work with `citations`, which checks current previews.
+Named clients also see eligible handoffs and blockers. Omit `--brief` for detailed
+goals or to compare a private checkpoint with `--since`.
+
+### Compare a private checkpoint
+
 A checkpoint marks the records visible to you in one exact scope. Run this example in a
 fresh database. Keep `TERESIS_DB` set when you come back in another terminal.
 

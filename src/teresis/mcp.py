@@ -96,6 +96,9 @@ TOOLS: list[dict[str, Any]] = [
                        "Check and repair describe work to do on the draft before submission or review.",
         "inputSchema": {"type": "object", "properties": {
             "scope": _PROJECT_SCOPE, "since": {"type": "string", "description": "Private checkpoint name."},
+            "brief": {"type": "boolean", "description": "Pick up another agent's work without a checkpoint. "
+                      "See current vs outdated values, decisions, todo and done with source IDs. "
+                      "Inspect with memory_get. Omit since. Skips detailed goals."},
             "limit": {"type": "integer", "minimum": 1, "maximum": 8, "description": "Items per section."}},
             "additionalProperties": False},
     },
@@ -151,7 +154,8 @@ TOOLS: list[dict[str, Any]] = [
             "properties": {
                 "content": {"type": "string", "description": "A single self-contained statement."},
                 "scope": _SCOPE,
-                "kind": {"type": "string", "description": "fact | preference | decision | event | procedure | lesson",
+                "kind": {"type": "string", "description": "fact | preference | decision | event | procedure | lesson "
+                         "| todo | done. Close a todo with done under the same key.",
                          "default": "fact"},
                 "lesson": _lessons.SCHEMA,
                 "key": {"type": "string", "description": "Stable slot id; a new value supersedes the old one."},
@@ -1148,11 +1152,11 @@ class Server(StdioServer):
         self._require_scopes(project.scope)
         op = args.get("operation")
         if name == "memory_resume":
-            if args.keys() - {"scope", "limit", "since"}:
-                raise ValueError("resume accepts only scope, limit and since")
+            if args.keys() - _ARG_NAMES[name]:
+                raise ValueError("resume accepts only scope, limit, brief and since")
             if "since" in args and not self.client:
                 raise PermissionError("reading a checkpoint requires a launcher-configured client")
-            data = project.resume(since=args.get("since"), limit=args.get("limit", 5),
+            data = project.resume(since=args.get("since"), limit=args.get("limit", 5), brief=args.get("brief", False),
                                   include_goals=bool(self.client), goal_model=self.goal_model, goal_host=self.goal_host)
             # The selected task is first. Drop whole background goals before
             # removing guidance so a citation or exception is never cut in half.
@@ -1162,6 +1166,8 @@ class Server(StdioServer):
             if "guidance" in data and len(json.dumps(data, ensure_ascii=False)) > MAX_TOOL_OUTPUT_CHARS:
                 data.pop("guidance")
             text = _rendering.INJECT_LEAD + "\n" + resume_text(data)
+            if data.get("brief") and data["highlights"]:
+                text += "\nInspect a source with memory_get using its ID."
             if len(json.dumps(data, ensure_ascii=False)) > MAX_TOOL_OUTPUT_CHARS:
                 raise ValueError("project report exceeds the reply budget. Use a smaller limit.")
             return text, data
