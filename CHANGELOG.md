@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased (0.9.1)
+## [v0.9.1](https://github.com/raitoxlol/teresis/releases/tag/v0.9.1) (2027-01-02)
 
 ### Before deleting memories on 0.9.0
 

@@ -27,7 +27,7 @@ cloud account or model download. Hermes has a native provider. Other agents use 
 [Quickstart](#quickstart) · [Python](#python) · [Try the demo](#try-the-demo) · [How it works](#how-it-works) · [Memory Studio](#see-what-your-agents-remember) ·
 [Benchmarks](#benchmarks) · [Guide](docs/guide.md) · [Compare](https://www.raitox.tech/teresis/compare)
 
-**[What’s new in Teresis 0.9.0](CHANGELOG.md)** · Faster searches across long histories, cited decisions and a [private C++ journal for Hermes and Studio](docs/agent-engine.md#use-one-journal-in-hermes-and-studio). Existing SQLite workspaces stay in place.
+**[What’s new in Teresis 0.9.1](CHANGELOG.md)** · Safer deletion by description, Gemini CLI setup and [standalone C++ recall](docs/agent-engine.md#run-it-without-python). Existing SQLite workspaces stay in place.
 
 ## Quickstart
 
