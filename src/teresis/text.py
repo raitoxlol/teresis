@@ -61,7 +61,6 @@ _SYMBOLS = re.compile(r"""((?:[^\w\s.,:;?'’"()-]|(?<!\w)-|[.,:](?=\d))+)\s*(\w
 
 _DIRECTIONS = {word: pair for pair in (("before", "after"), ("on", "off"), ("to", "from"),
                                        ("under", "over"), ("below", "above")) for word in pair}
-_DIRECTION_WORD = re.compile(r"\b(?:" + "|".join(_DIRECTIONS) + r")\b")
 
 
 class ClaimModifiers(NamedTuple):
@@ -84,10 +83,12 @@ class ClaimModifiers(NamedTuple):
 
 def claim_modifiers(text: str) -> ClaimModifiers:
     folded = _fact_form(text)
-    directions = {}
-    for word in _DIRECTION_WORD.findall(folded):
-        directions.setdefault(_DIRECTIONS[word], []).append(word)
     words = tokens(text, keep_stopwords=True)
+    # Match whole terms so "sign-off" doesn't reverse an earlier "on".
+    directions = {}
+    for word in words:
+        if word in _DIRECTIONS:
+            directions.setdefault(_DIRECTIONS[word], []).append(word)
     flags = _polarity(words)
     if "only" in words:
         flags = flags | {"only"}
