@@ -180,6 +180,8 @@ public:
     void verify();
     // Strict, read-only replay of an existing file. Reject even an incomplete final frame.
     static Revision verify_file(const std::string& path);
+    // Owner-only lookup in an existing journal. Never creates or repairs files.
+    static std::vector<Record> lookup_file(const std::string& path, const std::string& query, std::size_t limit);
     std::optional<Result> prior(const Command& command);
     Result commit(const Command& command, std::optional<Id> expected_id = {},
                   std::optional<Revision> expected_head = {}, std::optional<ExactMatch> match = {});
@@ -217,6 +219,7 @@ public:
                                const std::vector<float>& vector, std::size_t k, Revision as_of = 0,
                                const std::string& model = {}, const Model* reader = nullptr, std::size_t threads = 0);
 private:
+    Store(const std::string& path, bool owner_read);
     RelationBatch evaluate(std::shared_ptr<const RelationBatch::Query>, const RelationBatch*, Revision);
     struct Impl;
     std::unique_ptr<Impl> impl_;

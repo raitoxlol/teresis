@@ -350,6 +350,28 @@ class CaptureTests(unittest.TestCase):
         (row,) = list(p._store.export())
         self.assertNotIn(DETAIL, str(row))
 
+    def test_native_reference_survives_a_card_shaped_capture_id(self):
+        self.native_messages([("user", DETAIL)])
+        native = self.p._store.native_dialogue
+        mid = "4" + "1" * 15
+        with patch.object(native, "source_id", return_value=mid):
+            self.turn(DETAIL, "")
+            pointer = self.p._store.get(mid)
+            self.assertIn("[REDACTED:payment_card]", pointer.content)
+            self.assertEqual(self.found(DETAIL, "violet").id, mid)
+            # A redacted placeholder alone cannot authenticate a restored reference.
+            replica = self.provider(db_path=str(self.root / "restored.db"))
+            record, = self.p._store.export()
+            del record["meta"]["native_digest"]
+            replica._store.import_([record])
+            with patch.object(replica._store.native_dialogue, "source_id", return_value=mid):
+                replica.sync_turn(DETAIL, "")
+            self.assertIsNone(replica._store.resolve_uri(mid))
+            self.assertEqual(self.call(self.p, "memory_forget", id=mid,
+                                       expected_revision=pointer.revision)["forgotten"], 1)
+            self.turn(DETAIL, "")
+            self.assertFalse(self.p._store.recall("violet", scope=self.p._scope))
+
     def test_identical_native_messages_with_ids_have_independent_lifecycles(self):
         self.native_messages([("user", DETAIL), ("user", DETAIL)])
         for uid in ("msg-1", "msg-2"):

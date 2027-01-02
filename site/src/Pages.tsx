@@ -9,8 +9,7 @@ import {
   QA_METRICS, QA_NOTE, QA_ROWS, REPORTED_NOTE, REPORTED_ROWS, RESULTS_URL,
   type BenchRow, type Metric,
 } from './data';
-import {Ornament} from './Ornament';
-import {artBase, BASE, external, FooterLinks, Inline, seasonal, SiteNav, type NavPage} from './Shell';
+import {BASE, external, FooterLinks, Inline, LotusPrint, SiteNav, type NavPage} from './Shell';
 
 export function SubPage({current, children}: {current?: NavPage; children: ReactNode}) {
   return (
@@ -22,17 +21,11 @@ export function SubPage({current, children}: {current?: NavPage; children: React
   );
 }
 
-const HANGS = {day: 'ball', dusk: 'star', night: 'drop', meadow: 'ball'} as const;
-
-// Use the three times of day from the home page as chapter illustrations.
-export function PageIntro({mood, children}: {mood: 'day' | 'dusk' | 'night' | 'meadow'; children: ReactNode}) {
+export function PageIntro({children}: {children: ReactNode}) {
   return (
     <div className="page-intro">
       <div>{children}</div>
-      <div className="page-intro__art">
-        <img src={`${artBase(seasonal)}backdrop-${mood}.webp`} data-default-src={seasonal ? `${artBase(false)}backdrop-${mood}.webp` : undefined} alt="" width={mood === 'meadow' ? 2000 : 1200} height={mood === 'meadow' ? 900 : 1200} />
-        <Ornament kind={HANGS[mood]} />
-      </div>
+      <div className="page-intro__art"><LotusPrint /></div>
     </div>
   );
 }
@@ -41,7 +34,7 @@ export function QuestionsPage() {
   return (
     <SubPage current="questions">
       <div className="page__head wrap">
-        <PageIntro mood="day">
+        <PageIntro>
           <h1>Questions about <em>Teresis.</em></h1>
           <p>What Teresis costs, what it stores and how to share facts between agents.</p>
         </PageIntro>
@@ -121,7 +114,7 @@ export function BenchmarksPage() {
   return (
     <SubPage current="benchmarks">
       <div className="page__head wrap">
-        <PageIntro mood="night">
+        <PageIntro>
           <h1>Teresis <em>benchmarks.</em></h1>
           <p>Recall, latency and storage for local agent memory. See calibrated hybrid retrieval in the default SQLite store and what changes with the experimental mmap engine.</p>
           <p className="bench-toc">
@@ -170,6 +163,7 @@ export function BenchmarksPage() {
                     <span>sh</span>
                     <button className="btn btn--secondary copy-button" type="button" data-copy={step.code} aria-label={`Copy: ${step.label}`}>Copy</button>
                   </div>
+                  <p className="copy-status" role="status" />
                   <pre><code>{unbracket(step.code)}</code></pre>
                 </div>
                 <p className="answer-note"><Inline text={step.note} /></p>

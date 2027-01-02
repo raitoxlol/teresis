@@ -408,6 +408,7 @@ class MemoryStore:
         else:
             c = sqlite3.connect(str(self.path), isolation_level=None, check_same_thread=False, timeout=self._busy)
         c.row_factory = sqlite3.Row
+        c.create_function("teresis_lower", 1, str.lower, deterministic=True)
         return c
 
     @staticmethod
@@ -424,6 +425,7 @@ class MemoryStore:
         c = sqlite3.connect(uri, uri=True, isolation_level=None, check_same_thread=False, timeout=self._busy)
         c.row_factory = sqlite3.Row
         try:
+            c.create_function("teresis_lower", 1, str.lower, deterministic=True)
             if query_only:
                 c.execute("PRAGMA query_only=ON")
             _ensure_openable(c, self.path)
@@ -1202,7 +1204,7 @@ class MemoryStore:
         for row in rows:
             if row["pinned"] and (row["key"] or "").startswith("block."):
                 continue
-            if T.claim_modifiers(row["content"]) != modifiers:
+            if not modifiers.compatible_with(T.claim_modifiers(row["content"])):
                 continue
             old_seq = T.term_seq(row["content"])
             if not T.same_order(new_seq, old_seq):
@@ -2079,8 +2081,9 @@ class MemoryStore:
         if exclude_kinds:
             extra += f" AND m.kind NOT IN ({','.join('?' * len(exclude_kinds))})"
             eparams += list(exclude_kinds)
+        # Edited tags retain their spelling. SQLite's built-in lower only handles ASCII.
         for tag in tags or ():
-            extra += " AND instr(' ' || lower(m.tags) || ' ', ?) > 0"
+            extra += " AND instr(' ' || teresis_lower(m.tags) || ' ', ?) > 0"
             eparams.append(f" {_tag_name(tag).lower()} ")
         base_where = f"{active} AND {scope_sql}{extra}"
         base_params = [*aparams, *sparams, *eparams]
@@ -3703,17 +3706,25 @@ class MemoryStore:
             self._touch(list(chosen))
         return "".join(fragments) + closing
 
-    def find(self, content: str, *, scope: str | None = None) -> Memory | None:
-        """The active memory whose normalized content equals ``content`` (newest first)."""
+    def find(self, content: str, *, scope: str | None = None, exclude_kinds: Sequence[str] = (),
+             prefer_source: str | None = None) -> Memory | None:
+        """Find the newest active match, checking a preferred source first if supplied."""
         active, aparams = self._active_sql("m")
         sql = f"SELECT * FROM memories m WHERE content_hash IN (?,?) AND {active}"
         params: list[Any] = [T.content_hash(content), T.legacy_sync_hash(content), *aparams]
         if scope:
             sql += " AND scope=?"
             params.append(scope.strip("/"))
+        if exclude_kinds:
+            sql += f" AND kind NOT IN ({','.join('?' * len(exclude_kinds))})"
+            params.extend(exclude_kinds)
+        sql += " ORDER BY "
+        if prefer_source is not None:
+            sql += "(source IS ?) DESC, "
+            params.append(prefer_source)
         with self._lock:
             self._ensure_fresh()
-            rows = self._conn.execute(sql + " ORDER BY updated_at DESC", params)
+            rows = self._conn.execute(sql + "updated_at DESC", params)
             return next((Memory.from_row(r) for r in rows if T.same_fact(r["content"], content)), None)
 
     def feedback(self, memory_id: str, helpful: bool, *, step: float = 0.1, by: str | None = None,

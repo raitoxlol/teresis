@@ -121,14 +121,21 @@ def add_doctor_parser(sub, common):
     dr = sub.add_parser("doctor", help="verify a native journal or check a SQLite workspace and launchers",
                         parents=[common])
     dr.add_argument("--home", default=None)
+    dr.add_argument("--only", help="limit agent checks to comma-separated ids from teresis setup --list")
     dr.add_argument("--embed", action="store_true", help="also ping the configured embedder")
-    dr.add_argument("--proof", action="store_true", help="report write and recall timings for the rolled-back probe")
+    dr.add_argument("--proof", action="store_true", help="time the SQLite probe and test MCP across two processes")
 
 
 def doctor(args):
     from .doctor import run_doctor
 
-    res = run_doctor(args.db, home=None if not args.home else Path(args.home), embed=args.embed, proof=args.proof)
+    try:
+        res = run_doctor(args.db, home=None if not args.home else Path(args.home).expanduser(),
+                         embed=args.embed, proof=args.proof,
+                         only=args.only.split(",") if args.only is not None else None)
+    except ValueError as exc:
+        print(f"teresis doctor: {exc}", file=sys.stderr)
+        return 2
     if args.json:
         print(json.dumps(res, indent=2))
     else:

@@ -57,6 +57,18 @@ class StoreTests(_StoreCase):
         self.assertEqual([r.id for r in self.s.recall("", tags=["west coast"])], [row.id])
         self.assertEqual(self.s.recall("", tags=["East Coast"]), [])
 
+    def test_edited_unicode_tags_match_after_reopening(self):
+        row = self.s.remember("Visit the pinball museum", tags=["KÖLN"])
+        self.assertEqual([m.id for m in self.s.recall("pinball", tags=["köln"])], [row.id])
+        self.s.update(row.id, tags=["MÜNCHEN", "City Trip"])
+        for read_only in (False, True):
+            with MemoryStore(self.path, read_only=read_only, embedder=None) as reader:
+                self.assertEqual(reader.get(row.id).tags, ["MÜNCHEN", "City-Trip"])
+                for query in ("", "pinball"):
+                    hits = reader.recall(query, tags=["München", "city trip"], touch=False)
+                    self.assertEqual([m.id for m in hits], [row.id])
+                    self.assertEqual(reader.recall(query, tags=["KÖLN"], touch=False), [])
+
     def test_backfill_keeps_completed_batches_and_retries_short_batch(self):
         class Embedder:
             name = "synthetic"
@@ -153,6 +165,19 @@ class StoreTests(_StoreCase):
         r = self.s.remember("We replicate SQLite with Litestream to S3", scope="p")
         self.s.remember("Unrelated note about lunch plans", scope="p")
         self.assertEqual(self.s.recall("litstream", scope="p")[0].id, r.id)
+
+    def test_copied_search_terms_match_literal_and_normalized_spellings(self):
+        for i, (literal, normalized) in enumerate((("ＡＰＩ", "API"), ("ｶﾌｪ", "カフェ"), ("Straße", "Strasse"))):
+            scope = f"demo/{i}"
+            first = self.s.remember(f"Appointment near {literal}", key="one", scope=scope)
+            second = self.s.remember(f"Map for {normalized}", key="two", scope=scope)
+            for indexed in (False, True):
+                if indexed:
+                    for n in range(24):
+                        self.s.remember("Unrelated reminder", key=f"filler{n}", scope=scope)
+                with self.subTest(literal=literal, indexed=indexed):
+                    hits = self.s.recall(literal, scope=scope, touch=False)
+                    self.assertEqual({m.id for m in hits}, {first.id, second.id})
 
     def test_ttl_expiry_and_maintain(self):
         self.s.remember("Temporary freeze on merges", scope="p", ttl_days=1)

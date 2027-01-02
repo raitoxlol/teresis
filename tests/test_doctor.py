@@ -50,8 +50,12 @@ class SetupTests(unittest.TestCase):
         before = config.read_bytes()
         with patch("teresis.doctor.tomllib", None):
             result = setup(self.home, only=["codex"])[0]
+            report = run_doctor(self.home / "doctor.db", home=self.home, only=["codex"])
         self.assertEqual(result["status"], "failed")
         self.assertEqual(config.read_bytes(), before)
+        codex = next(c for c in report["checks"] if c["name"] == "client:codex")
+        self.assertFalse(codex["ok"])
+        self.assertIn("tomli", codex["detail"])
 
     @unittest.skipIf(tomllib is None, "Codex TOML verification needs a parser")
     def test_invalid_codex_config_is_left_untouched(self):
@@ -207,12 +211,15 @@ class SetupTests(unittest.TestCase):
 
 class DoctorTests(unittest.TestCase):
     def test_healthy_on_fresh_db(self):
-        with tempfile.TemporaryDirectory() as d:
+        # A Codex binary on PATH would require optional tomli on Python 3.10.
+        with tempfile.TemporaryDirectory() as d, patch("teresis.doctor.shutil.which", return_value=None):
             home = Path(d)
             db = home / "doctor.db"
-            setup(home, db=db)  # An installed client must be configured for the DB under test.
+            (home / ".claude.json").write_text("{}")
+            setup(home, db=db)
             res = run_doctor(db, home=home)
             names = {c["name"]: c for c in res["checks"]}
+            self.assertTrue(names["client:claude-code"]["ok"])
             self.assertTrue(names["python"]["ok"])
             self.assertTrue(names["sqlite-fts5"]["ok"])
             self.assertTrue(names["store"]["ok"])
@@ -272,7 +279,7 @@ class DoctorTests(unittest.TestCase):
     def test_client_detection(self):
         with tempfile.TemporaryDirectory() as d:
             ids = {c.id for c in clients(Path(d))}
-            self.assertEqual(ids, {"claude-code", "cursor", "codex", "hermes"})
+            self.assertEqual(ids, {"claude-code", "cursor", "codex", "gemini", "hermes"})
 
 
 class JournalDoctorTests(unittest.TestCase):

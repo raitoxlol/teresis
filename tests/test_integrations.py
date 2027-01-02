@@ -358,6 +358,30 @@ class HermesProviderTests(unittest.TestCase):
         p.initialize("sess-1", hermes_home=self.d.name, platform="cli", agent_identity="max", **init)
         return p
 
+    def test_mirror_edits_target_the_saved_fact_among_matching_copies(self):
+        p = self.provider()
+        store = p._store
+        for action, kind in (("replace", "episode"), ("remove", "candidate"), ("remove", "fact")):
+            with self.subTest(action=action, kind=kind):
+                text = f"Review the {kind} checklist"
+                p.on_memory_write("add", "memory", text)
+                original = store.find(text, scope=p._scope)
+                copy = store.remember(text, scope=p._scope, kind=kind, key=f"copy.{kind}")
+                p.on_memory_write(action, "memory", "Review the launch plan", {"previous_content": text})
+                self.assertTrue(store.get(original.id).retired)
+                self.assertFalse(store.get(copy.id).retired)
+                if action == "replace":
+                    replacement = store.get(store.get(original.id).superseded_by)
+                    self.assertEqual((replacement.kind, replacement.content), ("fact", "Review the launch plan"))
+
+    def test_mirror_does_not_remove_an_unrelated_episode_or_candidate(self):
+        p = self.provider()
+        for kind in ("episode", "candidate"):
+            text = f"Review the {kind} summary"
+            copy = p._store.remember(text, scope=p._scope, kind=kind)
+            p.on_memory_write("remove", "memory", text)
+            self.assertFalse(p._store.get(copy.id).retired)
+
     def test_near_duplicate_writes_are_skipped_but_changes_are_kept(self):
         p = self.provider()
         p.on_memory_write("add", "memory", "Alice's staging database is named quokka-staging and uses port 5433.")

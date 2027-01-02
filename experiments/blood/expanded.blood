@@ -126,47 +126,58 @@ fn porter(move w: Vec<u8>) -> Vec<u8> {
     w
 }
 
-// Whether a word is one of a list's, which single spaces part. Nothing is
-// allocated: this runs for every word of every passage that is read.
-fn listed(list: str, word: [u8]) -> bool {
-    if word.is_empty() { return false }
-    let at = 0u64
-    let same = true
-    for i in 0..list.len() {
-        let c = list.byte(i)
-        if c == ' ' {
-            if same && at == word.len() { return true }
-            at = 0
-            same = true
-            continue
-        }
-        if same && (at >= word.len() || word[at] != c) { same = false }
-        at += 1
+// Kept in byte order. All entries are ASCII, so compare directly with
+// the scanned code points without encoding or allocating another string.
+const STOP: [str; 117] = [
+    "a", "about", "after", "again", "all", "also", "am", "an", "and", "any", "are", "as", "at", "be", "because",
+    "been", "before", "being", "below", "between", "both", "but", "by", "can", "could", "did", "do", "does",
+    "doing", "down", "during", "each", "few", "for", "from", "further", "had", "has", "have", "having", "he", "her",
+    "here", "hers", "him", "his", "how", "i", "if", "in", "into", "is", "it", "its", "itself", "just", "me", "more",
+    "most", "my", "no", "nor", "not", "now", "of", "off", "on", "once", "only", "or", "other", "our", "ours", "out",
+    "over", "own", "same", "she", "should", "so", "some", "such", "than", "that", "the", "their", "them", "then",
+    "there", "these", "they", "this", "those", "to", "too", "under", "until", "up", "us", "very", "was", "we",
+    "were", "what", "when", "where", "which", "while", "who", "whom", "why", "will", "with", "would", "you", "your",
+    "yours",
+]
+const CONTRACTIONS: [str; 47] = [
+    "aren't", "can't", "couldn't", "didn't", "doesn't", "don't", "hadn't", "hasn't", "haven't", "he'd", "he'll",
+    "he's", "i'd", "i'll", "i'm", "i've", "isn't", "it's", "let's", "mightn't", "mustn't", "shan't", "she'd",
+    "she'll", "she's", "shouldn't", "that's", "there's", "they'd", "they'll", "they're", "they've", "wasn't",
+    "we'd", "we'll", "we're", "we've", "weren't", "what's", "where's", "who's", "won't", "wouldn't", "you'd",
+    "you'll", "you're", "you've",
+]
+
+fn contains_word(words: [str], raw: [u32]) -> bool {
+    let low = 0u64
+    let high = words.len()
+    while low < high {
+        let mid = low + (high - low) / 2
+        let word = words[mid]
+        let i = 0u64
+        while i < raw.len() && i < word.len() && raw[i] == word.byte(i).to_u32() { i += 1 }
+        if i == raw.len() && i == word.len() { return true }
+        if i == word.len() || (i < raw.len() && raw[i] > word.byte(i).to_u32()) { low = mid + 1 }
+        else { high = mid }
     }
-    same && at == word.len()
+    false
 }
 
-// A word that says something: not a contraction or stop word, and without its
-// possessive. `raw` keeps the possessive off, as the fallback wants it.
+// Remove possessives even when the fallback will restore the stop words.
 fn content_word(mut raw: Vec<u32>) -> Option<Vec<u32>> {
-    let stop = "a an and are as at be been but by can could did do does doing for from had has have having he her here hers him his how i if in into is it its itself just me my of on or our ours she should so some such than that the their them then there these they this those to too us was we were what when where which while who whom why will with would you your yours about after again all also am any because before being below between both down during each few further more most no nor not now off once only other out over own same under until up very"
-    let contractions = "aren't can't couldn't didn't doesn't don't hadn't hasn't haven't he'd he'll he's i'd i'll i'm i've isn't it's let's mightn't mustn't shan't she'd she'll she's shouldn't that's there's they'd they'll they're they've wasn't we'd we'll we're we've weren't what's where's who's won't wouldn't you'd you'll you're you've"
     let possessive = raw.len() >= 2 && raw[raw.len() - 2] == '\'' && raw[raw.len() - 1] == 's'
     // Every contraction has an apostrophe, so most words need not be looked up.
     let apostrophe = false
     for c in raw {
         if c == '\'' { apostrophe = true }
     }
-    let spelled = utf8(raw.view_of())
-    if apostrophe && listed(contractions, spelled.view_of()) {
+    if apostrophe && contains_word(CONTRACTIONS, raw.view_of()) {
         if possessive { raw = raw.slice(0, raw.len() - 2) }
         return .None
     }
     if possessive && raw.len() > 2 {
         raw = raw.slice(0, raw.len() - 2)
-        spelled = utf8(raw.view_of())
     }
-    if listed(stop, spelled.view_of()) { .None } else { .Some(raw.clone()) }
+    if contains_word(STOP, raw.view_of()) { .None } else { .Some(raw.clone()) }
 }
 
 // query_words: a query's words without contractions, possessives and stop
@@ -196,7 +207,11 @@ fn stems(word: [u8], locale: u64) -> Vec<Vec<u8>> needs { Clib } {
 }
 
 fn framing(term: [u8]) -> bool {
-    listed("recent late mention talk said told say tell ask happen wai activ particip partak thing exampl", term)
+    for word in ["recent", "late", "mention", "talk", "said", "told", "say", "tell", "ask", "happen",
+                 "wai", "activ", "particip", "partak", "thing", "exampl"] {
+        if is_text(term, word) { return true }
+    }
+    false
 }
 
 // std::_Hash_bytes of libstdc++, which places a term in a std::unordered_map.
@@ -333,11 +348,15 @@ fn document_count(corpus: Corpus, seen: View, stem: [u8]) -> u64 {
     count
 }
 
-// The visible records that hold a spelling of a stem, with how often they hold
-// any of them in `sums`.
-fn gather(corpus: Corpus, seen: View, stem: [u8], mut sums: Vec<u64>, mut found: Vec<u64>) {
+// Only stems with several spellings need a per-document sum. For one
+// spelling the posting already holds the complete frequency, and its
+// visible count can be read from the mapped bit masks.
+fn gather(corpus: Corpus, seen: View, spelled: Vec<u64>, mut sums: Vec<u64>, mut found: Vec<u64>) -> u64 {
+    if spelled.is_empty() { return 0 }
+    if spelled.len() == 1 { return visible_count(corpus, seen, spelled[0]) }
+    if sums.is_empty() { sums = Vec.filled(corpus.lengths.len(), 0u64) }
     found.clear()
-    for term in spellings_of(corpus, stem) {
+    for term in spelled {
         each_posting(corpus, term) { doc, times =>
             if seen.live[doc] {
                 if sums[doc] == 0 { found.push(doc) }
@@ -345,19 +364,32 @@ fn gather(corpus: Corpus, seen: View, stem: [u8], mut sums: Vec<u64>, mut found:
             }
         }
     }
+    found.len()
 }
 
-// Add one stem's score to every record gathered for it, counting all its
-// spellings together.
-fn accumulate(corpus: Corpus, w: Weights, rarity: f64, found: Vec<u64>, mut scores: Vec<f32>, mut sums: Vec<u64>,
-    mut touched: Vec<u64>)
+@inline
+fn add_score(corpus: Corpus, w: Weights, rarity: f64, doc: u64, times: u64,
+    mut scores: Vec<f32>, mut touched: Vec<u64>)
 {
+    let count = times.to_u32().to_f64()
+    let delta = (rarity * 2.2 * count / (count + score_add(w.c1, corpus.lengths[doc].to_f64(), w.c0))).to_f32()
+    if scores[doc] == 0.0 && delta > 0.0 { touched.push(doc) }
+    scores[doc] += delta
+}
+
+fn accumulate(corpus: Corpus, seen: View, w: Weights, rarity: f64, spelled: Vec<u64>, found: Vec<u64>,
+    mut scores: Vec<f32>, mut sums: Vec<u64>, mut touched: Vec<u64>)
+{
+    if spelled.is_empty() { return }
+    if spelled.len() == 1 {
+        each_posting(corpus, spelled[0]) { doc, times =>
+            if seen.live[doc] { add_score(corpus, w, rarity, doc, times, mut scores, mut touched) }
+        }
+        return
+    }
     for doc in found {
-        let count = sums[doc].to_u32().to_f64()
+        add_score(corpus, w, rarity, doc, sums[doc], mut scores, mut touched)
         sums[doc] = 0
-        let delta = (rarity * 2.2 * count / (count + (score_add(w.c1, corpus.lengths[doc].to_f64(), w.c0)))).to_f32()
-        if scores[doc] == 0.0 && delta > 0.0 { touched.push(doc) }
-        scores[doc] += delta
     }
 }
 
@@ -366,13 +398,13 @@ fn idf(total: u64, found: f64) -> f64 needs { Clib } {
     std.f64.max(0.01, Clib.log((total.to_f64() - found + 0.5) / (found + 0.5)))
 }
 
-// A score kept as a float, in Hit's order: higher first, then the older record.
-fn positive(scores: Vec<f32>, touched: Vec<u64>) -> Vec<Hit> {
-    let hits: Vec<Hit> = Vec.with_capacity(touched.len())
+// Stream matches into the bounded heap instead of materializing every hit.
+fn best_positive(scores: Vec<f32>, touched: Vec<u64>, k: u64) -> Vec<Hit> {
+    let heap: Vec<Hit> = []
     for doc in touched {
-        if scores[doc] > 0.0 { hits.push(Hit { doc, score: scores[doc].to_f64() }) }
+        if scores[doc] > 0.0 { offer(mut heap, Hit { doc, score: scores[doc].to_f64() }, k) }
     }
-    hits
+    ordered(move heap)
 }
 
 @derive(Copy)
@@ -457,20 +489,21 @@ fn expanded(s: [u8], state: State, corpus: Corpus, seen: View, query: [u8], k: u
     }
     let n = corpus.lengths.len()
     let scores = Vec.filled(n, 0.0f32)
-    let sums = Vec.filled(n, 0u64)
+    let sums: Vec<u64> = []
     let touched: Vec<u64> = []
     let holders: Vec<u64> = []
     for i in platform_stem_order(names.view_of()) {
-        gather(corpus, seen, names[i].view_of(), mut sums, mut holders)
-        let rarity = idf(w.total, holders.len().to_f64())
+        let spelled = spellings_of(corpus, names[i].view_of())
+        let count = gather(corpus, seen, spelled, mut sums, mut holders)
+        let rarity = idf(w.total, count.to_f64())
         if subject && framing(names[i].view_of()) { rarity *= 0.25 }
         if names.len() >= 8 && counts[i] > 1 {
             let repeat = std.num.min(counts[i], 3u64)
             rarity *= 8.0 * repeat.to_f64() / (7 + repeat).to_f64()
         }
-        accumulate(corpus, w, rarity, holders, mut scores, mut sums, mut touched)
+        accumulate(corpus, seen, w, rarity, spelled, holders, mut scores, mut sums, mut touched)
     }
-    let ranked = top(positive(scores, touched).view_of(), keep)
+    let ranked = best_positive(scores, touched, keep)
     if ranked.is_empty() { return ranked }
 
     // Every stem met from here on gets a number; the query's keep theirs.
@@ -556,8 +589,9 @@ fn expanded(s: [u8], state: State, corpus: Corpus, seen: View, query: [u8], k: u
     let extra = Vec.filled(if expansion.is_empty() { 0u64 } else { n }, 0.0f32)
     let found: Vec<u64> = []
     for i in 0..std.num.min(10u64, expansion.len()) {
-        gather(corpus, seen, expansion[i].term.view_of(), mut sums, mut holders)
-        accumulate(corpus, w, expansion[i].weight, holders, mut extra, mut sums, mut found)
+        let spelled = spellings_of(corpus, expansion[i].term.view_of())
+        if spelled.len() > 1 { gather(corpus, seen, spelled, mut sums, mut holders) }
+        accumulate(corpus, seen, w, expansion[i].weight, spelled, holders, mut extra, mut sums, mut found)
     }
     let extra_top = 0.0f32
     for doc in found { extra_top = std.f32.max(extra_top, extra[doc]) }
@@ -566,11 +600,8 @@ fn expanded(s: [u8], state: State, corpus: Corpus, seen: View, query: [u8], k: u
 
     // The first pass counts as at most 1, then nearness and feedback add to it.
     for doc in touched { scores[doc] = 0.0 }
-    let all: Vec<u64> = []
-    for hit in ranked {
-        scores[hit.doc] = hit.score.to_f32() / peak
-        all.push(hit.doc)
-    }
+    let heap: Vec<Hit> = []
+    for hit in ranked { scores[hit.doc] = hit.score.to_f32() / peak }
     if phrase_top > 0.0 {
         let share = 0.14f32 / phrase_top
         for i in 0..head { scores[ranked[i].doc] = score_add_float(phrase[i], share, scores[ranked[i].doc]) }
@@ -580,12 +611,12 @@ fn expanded(s: [u8], state: State, corpus: Corpus, seen: View, query: [u8], k: u
         for doc in found {
             let add = extra[doc] * share
             if add > 0.0 {
-                if scores[doc] == 0.0 { all.push(doc) }
-                scores[doc] += add
+                // A feedback-only document has its final score already.
+                if scores[doc] == 0.0 { offer(mut heap, Hit { doc, score: add.to_f64() }, k) }
+                else { scores[doc] += add }
             }
         }
     }
-    let hits = top(positive(scores, all).view_of(), keep)
-    if hits.len() > k { return hits.slice(0, k) }
-    hits
+    for hit in ranked { offer(mut heap, Hit { doc: hit.doc, score: scores[hit.doc].to_f64() }, k) }
+    ordered(move heap)
 }

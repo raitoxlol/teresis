@@ -1,12 +1,15 @@
 """Compare complete, durable MCP sessions on identical copies, including startup and EOF.
 
-Run in experiments/blood after building the three servers, maker and search_reference.
-See BENCHMARKS.md for the command. Stdout is JSON Lines. Round -1 warms the page cache.
+Run in experiments/blood after building the servers, maker and search_reference.
+See SESSION_BENCHMARKS.md. Stdout is JSON Lines. Round -1 is an untimed warmup
+for the summary. Explicit cache modes apply to every session, including warmup.
 """
 import argparse
+import ctypes
 import hashlib
 import itertools
 import json
+import mmap
 import os
 from pathlib import Path
 import shutil
@@ -76,7 +79,9 @@ def seed(args, folder, n, kind, fixtures):
     else:
         path.write_bytes(stations(n, 1000))
         subprocess.run([args.driver, '--maintain', path, 'c'], check=True)
-        assert not sidecar(path).exists()
+        # The maker can save an image before checkpointing a large import.
+        # Both timed servers must start with just the checkpointed journal.
+        sidecar(path).unlink(missing_ok=True)
         return path, extra
     subprocess.run([args.cpp, '--db', path, '--session', 'saver'], input=b'', check=True)
     assert sidecar(path).stat().st_size > 4096
@@ -89,7 +94,29 @@ def copy(source, dest):
         os.fsync(f.fileno())
 
 
-def session(program, path, n, case, extra, prior=False):
+def prepare_cache(path, cache):
+    """Linux only. Check every data page of the private fixture before launch."""
+    if cache == 'default':
+        return
+    with path.open('rb') as source:
+        if cache == 'cold':
+            os.posix_fadvise(source.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)
+        else:
+            while source.read(1024 * 1024):
+                pass
+        with mmap.mmap(source.fileno(), 0, access=mmap.ACCESS_COPY) as data:
+            pages = (len(data) + mmap.PAGESIZE - 1) // mmap.PAGESIZE
+            resident = (ctypes.c_ubyte * pages)()
+            addr = ctypes.addressof(ctypes.c_char.from_buffer(data))
+            libc = ctypes.CDLL(None, use_errno=True)
+            if libc.mincore(ctypes.c_void_p(addr), ctypes.c_size_t(len(data)), resident):
+                raise OSError(ctypes.get_errno(), 'mincore failed')
+            count = sum(flag & 1 for flag in resident)
+            if count != (pages if cache == 'warm' else 0):
+                raise RuntimeError(f'{cache} setup failed for {path}: {count}/{pages} pages resident')
+
+
+def session(program, path, n, case, extra, prior=False, cache='default'):
     """Copy and fsync before the clock. Hash replies and both files after process exit."""
     chat = case.startswith(('chat', 'compact'))
     queries = ('deploy database', 'garden Tokyo', MISS) if chat else QUERIES
@@ -101,8 +128,10 @@ def session(program, path, n, case, extra, prior=False):
     with tempfile.TemporaryDirectory(dir=path.parent) as tmp:
         db = Path(tmp) / 'j.agent'
         copy(path, db)
+        prepare_cache(db, cache)
         if case.endswith('reopen') or case in ('chat-tail', 'chat-loop'):
             copy(sidecar(path), sidecar(db))
+            prepare_cache(sidecar(db), cache)
         cmd = [program, '--db', db, '--session', 'previous' if prior else 'planner']
         env = dict(os.environ, HOME=tmp, PYTHONHASHSEED='17')
         replies, times, hits = [], {}, []
@@ -167,12 +196,15 @@ def session(program, path, n, case, extra, prior=False):
         if prior:
             assert digest(sidecar(db)) == digest(sidecar(path))
             copy(db, path)
-        assert sidecar(db).exists() == (case not in ('checkpoint', 'mixed'))
+        assert sidecar(db).exists() == (case not in ('checkpoint', 'mixed') or n >= 16384)
         return times, (hashlib.sha256(b''.join(replies)).hexdigest(), digest(db), digest(sidecar(db)))
 
 
 def compare(args, folder, n):
-    programs = dict(cpp=args.cpp, blood=args.blood, candidate=args.candidate)
+    programs = dict(cpp=args.cpp)
+    if args.blood:
+        programs['blood'] = args.blood
+    programs['candidate'] = args.candidate
     orders = list(itertools.permutations(programs))
     fixtures = {}
     for case in args.cases:
@@ -190,36 +222,45 @@ def compare(args, folder, n):
         expected, totals = None, {name: [] for name in programs}
         for i in range(-1, args.rounds):
             for name in orders[i % len(orders)]:
-                times, result = session(programs[name], path, n, case, extra)
+                times, result = session(programs[name], path, n, case, extra, cache=args.cache)
                 if expected is None:
                     expected = result
                 assert result == expected, (n, case, i, name, result, expected)
                 if i >= 0:
                     totals[name].append(times['total'])
                 print(json.dumps(dict(n=n, case=case, calls=sum(len(v) for v in times.values() if isinstance(v, list)),
-                                      round=i, engine=name, ms=times,
+                                      round=i, engine=name, ms=times, cache=args.cache,
                                       inputs=inputs, outputs=result)), flush=True)
-        medians = ' '.join(f'{name}={statistics.median(values):.3f}' for name, values in totals.items())
-        print(f'{n} {case} {medians} ms', file=sys.stderr, flush=True)
+        summary = ' '.join(f'{name}={statistics.median(values):.3f}/{statistics.pstdev(values):.3f}'
+                           for name, values in totals.items())
+        wins = sum(t < ref for t, ref in zip(totals['candidate'], totals['cpp']))
+        print(f'{n} {args.cache} {case} median/SD ms {summary} wins vs C++ {wins}/{args.rounds}',
+              file=sys.stderr, flush=True)
 
 
 def main():
     if not __debug__:
         raise SystemExit('Run without -O so every comparison runs')
     parser = argparse.ArgumentParser(description=__doc__)
-    for name in ('cpp', 'blood', 'candidate'):
-        parser.add_argument(name, type=Path)
+    parser.add_argument('cpp', type=Path)
+    parser.add_argument('blood', type=Path, nargs='?', help='Optional earlier Blood build with matching index policy')
+    parser.add_argument('candidate', type=Path)
     parser.add_argument('--driver', type=Path, default=Path('search_reference'))
     parser.add_argument('--maker', type=Path, default=Path('maker'))
     parser.add_argument('--sizes', type=int, nargs='+', default=[1000, 10000, 100000])
     parser.add_argument('--cases', choices=CASES, nargs='+', default=CASES)
     parser.add_argument('--rounds', type=int, default=18)
+    parser.add_argument('--cache', choices=('default', 'cold', 'warm'), default='default',
+                        help='Linux data page cache for the copied journal and index (default leaves it alone)')
     parser.add_argument('--turns', type=int, default=30, help='Additional suggest/find pairs in chat-loop')
     args = parser.parse_args()
+    if args.cache != 'default' and sys.platform != 'linux':
+        parser.error('Explicit page cache control requires Linux')
     if args.rounds < 1 or args.turns < 1 or min(args.sizes) < 1000 or max(args.sizes) > 250000:
         parser.error('Use positive rounds and turns and 1000 to 250000 keys')
     for name in ('cpp', 'blood', 'candidate', 'driver', 'maker'):
-        setattr(args, name, getattr(args, name).resolve())
+        if getattr(args, name):
+            setattr(args, name, getattr(args, name).resolve())
     for n in args.sizes:
         with tempfile.TemporaryDirectory(dir=B.scratch()) as folder:
             print(f'{n} scratch={folder} load={os.getloadavg()}', file=sys.stderr, flush=True)

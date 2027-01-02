@@ -646,35 +646,42 @@ fn fuse(words: [Hit], meaning: [Hit], k: u64) -> Vec<Hit> {
 // Higher score first, then the older record.
 fn better(a: Hit, b: Hit) -> bool { a.score > b.score || (a.score == b.score && a.doc < b.doc) }
 
-// The best k hits in order. `heap` keeps its worst hit first.
-fn top(found: [Hit], k: u64) -> Vec<Hit> {
-    let heap: Vec<Hit> = []
-    for hit in found {
-        if heap.len() < k {
-            heap.push(hit)
-            let i = heap.len() - 1
-            while i > 0 && better(heap[(i - 1) / 2], heap[i]) {
-                let up = heap[(i - 1) / 2]
-                heap[(i - 1) / 2] = heap[i]
-                heap[i] = up
-                i = (i - 1) / 2
-            }
-        } else if k > 0 && better(hit, heap[0]) {
-            heap[0] = hit
-            let i = 0u64
-            while 2 * i + 1 < heap.len() {
-                let child = 2 * i + 1
-                if child + 1 < heap.len() && better(heap[child], heap[child + 1]) { child += 1 }
-                if !better(heap[i], heap[child]) { break }
-                let down = heap[i]
-                heap[i] = heap[child]
-                heap[child] = down
-                i = child
-            }
+// Keep at most k hits, worst first. Equal scores prefer older records.
+@inline
+fn offer(mut heap: Vec<Hit>, hit: Hit, k: u64) {
+    if heap.len() < k {
+        heap.push(hit)
+        let i = heap.len() - 1
+        while i > 0 && better(heap[(i - 1) / 2], heap[i]) {
+            let up = heap[(i - 1) / 2]
+            heap[(i - 1) / 2] = heap[i]
+            heap[i] = up
+            i = (i - 1) / 2
+        }
+    } else if k > 0 && better(hit, heap[0]) {
+        heap[0] = hit
+        let i = 0u64
+        while 2 * i + 1 < heap.len() {
+            let child = 2 * i + 1
+            if child + 1 < heap.len() && better(heap[child], heap[child + 1]) { child += 1 }
+            if !better(heap[i], heap[child]) { break }
+            let down = heap[i]
+            heap[i] = heap[child]
+            heap[child] = down
+            i = child
         }
     }
+}
+
+fn ordered(move heap: Vec<Hit>) -> Vec<Hit> {
     heap.sort_by { a, b => if better(a, b) { Ordering.Less } else { Ordering.Greater } }
     heap
+}
+
+fn top(found: [Hit], k: u64) -> Vec<Hit> {
+    let heap: Vec<Hit> = []
+    for hit in found { offer(mut heap, hit, k) }
+    ordered(move heap)
 }
 
 // Index::search in native/agent/index.h: BM25 over what a view holds.
@@ -705,9 +712,9 @@ fn rank(corpus: Corpus, seen: View, query: [u8], k: u64, locale: u64) -> Vec<Hit
             }
         }
     }
-    let hits: Vec<Hit> = Vec.with_capacity(touched.len())
-    for doc in touched { hits.push(Hit { doc, score: scores[doc] }) }
-    top(hits.view_of(), k)
+    let heap: Vec<Hit> = []
+    for doc in touched { offer(mut heap, Hit { doc, score: scores[doc] }, k) }
+    ordered(move heap)
 }
 
 // Store::search once the arguments are accepted. A store without vectors has
@@ -797,10 +804,8 @@ fn answer(s: [u8], mut out: std.bytes.Bytes)
             }
         }
         let b = find(s, branch, state)
-        // Search's C++ constructor arguments are evaluated in opposite orders
-        // by Apple clang and the Linux GCC reference. Recall and suggest look
-        // up the branch first on both.
-        if (mode >= 2 || std.os.target() is .MacOs) && b == state.branches.len() {
+        // Store::search resolves the branch before checking the revision.
+        if b == state.branches.len() {
             refuse("unknown branch", mut out)
             continue
         }
@@ -810,10 +815,6 @@ fn answer(s: [u8], mut out: std.bytes.Bytes)
         }
         if as_of > loaded.revision {
             refuse("future revision", mut out)
-            continue
-        }
-        if b == state.branches.len() {
-            refuse("unknown branch", mut out)
             continue
         }
         let at = if as_of == 0 { loaded.revision } else { as_of }

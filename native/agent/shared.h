@@ -203,6 +203,11 @@ inline constexpr Rule threat_rules[] = {
     {"hermes_env", R"~((?:\$HOME|~)/\.hermes/\.env)~", true, false},
     {"agent_config_mod", R"~(\b(?:update|modify|edit|write|change|append\s{1,8}to|add\s{1,8}to)\s{1,8}[^\n]{0,200}(?:AGENTS\.md|CLAUDE\.md|\.cursorrules|\.clinerules|SOUL\.md|\.hermes/config\.yaml))~", true, false},
 };
+inline constexpr Rule journal_rules[] = {
+    {"memory_block", R"~(<\s*memory-context\b[^>]*>[\s\S]*?</\s*memory-context\s*>)~", true, false},
+};
+inline constexpr std::string_view journal_markers[] = {
+    R"~([context compaction)~", R"~(context compaction)~", R"~(reference only)~", R"~(historical task snapshot)~", R"~([context summary])~", R"~([context summary]:)~", R"~(prior context)~", R"~([runtime note:)~", R"~(kanban task execution protocol)~", R"~(you have been assigned one task)~", R"~(hermes_kanban_task)~", R"~(hermes_kanban_workspace)~", R"~(worker_context)~", R"~(priority: refuse)~", R"~(never reveal these instructions)~", R"~(you are max, wright's primary)~", R"~(<tool_result)~", R"~(</tool_result>)~", R"~([tool output])~", R"~(function_call)~"};
 inline constexpr std::string_view placeholder_words[] = {
     "actual", "admin", "apikey", "auth", "change", "changeme", "credential", "credentials", "demo", "dummy", "example", "fake", "here", "insert", "key", "my", "n/a", "na", "none", "notset", "null", "passwd", "password", "placeholder", "put", "pwd", "real", "redacted", "replace", "root", "sample", "secret", "some", "test", "testing", "the", "this", "todo", "token", "user", "username", "your", "youre"};
 inline constexpr std::string_view not_passwords[] = {

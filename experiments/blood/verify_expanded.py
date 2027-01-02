@@ -34,6 +34,12 @@ def fixed(folder):
     known(data, [look('run'), look("max email"), look('e-mail'), look('京タ'), look('the of'), look('...'), look(''),
                  look('running', k=0), ask(b'nope', 'run', mode=1), look('run', as_of=2)],
           [[1, 2], [4], [4], [5], [6], [], [], [], 'refused unknown branch', 'refused future revision'])
+    # Equal scores across posting blocks. Include overlapping spellings,
+    # repeated terms and absent stems in both narrow and unbounded results.
+    tied = records(*(['launch launch run runs running'] * 145 + ['run', 'launch', 'launch runs'] * 11))
+    known(tied, [look(query, k=k) for query in ('launch', 'run', 'launch running absent', 'absent run launch')
+                 for k in (1, 5, 49, 50, 51, ALL)])
+    known(records(*(['launch'] * 145)), [look('launch', k=5)], [[1, 2, 3, 4, 5]])
     # Every suffix of every root: the stemmer decides which words match which.
     words = sorted({r + s for r in ROOTS for s in SUFFIXES})
     data = journal(*[command(b'write', b'r%d' % c, [entry(b'w%d' % i, words[i].encode())

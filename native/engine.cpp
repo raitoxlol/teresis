@@ -5343,11 +5343,33 @@ std::size_t unspaced_pieces(std::string_view text) {
     });
     return n;
 }
+template<class Emit>
+void for_each_piece(std::string_view text, Emit&& emit) {
+    scan_words(text, false, [&](std::string&& word) {
+        split_unspaced(std::move(word), emit);
+    });
+}
+
+Id Index::append(std::string_view text) {
+    if (text.size() > UINT32_MAX) throw std::length_error("document limit exceeded");
+    const auto id = static_cast<Id>(size() + 1);
+    Id length = 0;
+    // Document ordinals increase monotonically. While indexing a document,
+    // repeated words can update its last posting directly, even across a
+    // restored checkpoint. No list of all tokens or touched terms is needed.
+    for_each_piece(text, [&](const std::string& piece) {
+        auto& list = tail(piece);
+        if (list.last_doc == id) ++list.frequency.back();
+        else list.publish(id, 1);
+        ++length;
+    });
+    lengths.push_back(length);
+    return id;
+}
+
 std::vector<std::string> tokenize(std::string_view text) {
     std::vector<std::string> out;
-    scan_words(text, false, [&](std::string&& word) {
-        split_unspaced(std::move(word), [&](std::string&& w) { out.push_back(std::move(w)); });
-    });
+    for_each_piece(text, [&](std::string&& w) { out.push_back(std::move(w)); });
     return out;
 }
 

@@ -1,4 +1,6 @@
 #include "conversation.h"
+#include "index.h"
+#include "pattern.h"
 #include "store.h"
 #include "timeline.h"
 
@@ -14,6 +16,40 @@ int main() {
     char directory[] = "/tmp/teresis-agent-XXXXXX";
     if (!mkdtemp(directory)) return 1;
     const auto path = std::string(directory) + "/test.agent";
+    {
+        Index index;
+        index.restore_range(63);
+        index.restore_term("echo", 63, 12);
+        assert(index.append("echo 東京東京 Echo echo") == 64);
+        assert(index.append("") == 65);
+        assert(index.append("echo") == 66);
+        assert(index.lengths[64] == 6 && !index.lengths[65] && index.lengths[66] == 1);
+        assert(index.find("echo").tail->frequency == std::vector<Id>({12, 3, 1}));
+        assert(index.find("東京").tail->frequency == std::vector<Id>({2}));
+        assert(index.find("京東").tail->frequency == std::vector<Id>({1}));
+    }
+    {
+        // Preselecting ASCII starts must preserve alternatives, optional
+        // prefixes, zero-width matches, Unicode folds and capture positions.
+        const Pattern mixed({"test", R"(\b(?:abc|d+)?(key|id)\b)", true, false});
+        const auto found = mixed.search(U"xx dddkey id");
+        assert(found && (*found)[0] == U"dddkey" && (*found)[1] == U"key");
+        assert(mixed.search(U"xx dddkey id", 9)->groups[0].first == 10);
+        assert(mixed.search(U"\u212aey") && mixed.search(U"\u0130d"));
+        assert(!mixed.search(U"xxkey"));
+        const Pattern empty({"test", "x*", false, false});
+        assert(empty.search(U"abc", 3)->groups[0].last == 3);
+    }
+    {
+        const auto journal = std::string(directory) + "/lookup.agent";
+        Store memory(journal);
+        memory.commit({"write", "seed", "main", "", "", 0, {Entry{"desk", "Osaka", {}, {}, false}}});
+        assert(memory.index());
+        memory.commit({"write", "change", "main", "", "", 0, {Entry{"desk", "Tokyo", {}, {}, false}}});
+        assert(Store::lookup_file(journal, "desk", 1).at(0).text == "Tokyo");
+        assert(Store::lookup_file(journal, "Osaka", 5).empty());
+        assert(Store::lookup_file(journal, "", 1).at(0).text == "Tokyo");
+    }
     {
         EventIndex index;
         View view;

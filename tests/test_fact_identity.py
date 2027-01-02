@@ -14,6 +14,56 @@ class FactIdentityTest(unittest.TestCase):
         self.db = MemoryStore(":memory:", embedder=None, reranker=None)
         self.addCleanup(self.db.close)
 
+    def test_opposite_timing_is_neither_a_duplicate_nor_a_refinement(self):
+        before = "Run the backup before deployment"
+        after = "Run the backup after deployment"
+        for i, (a, b) in enumerate((
+            (before, after),
+            (after, before),
+            (before, "Run the backup AFTER deployment on staging"),
+            ("Check logs before release and after restart", "Check logs after release and before restart"),
+        )):
+            with self.subTest(a=a, b=b):
+                scope = f"p/{i}"
+                self.db.remember(a, scope=scope)
+                second = self.db.remember(b, scope=scope)
+                self.assertEqual(second.status, "created")
+                self.assertEqual({m.content for m in self.db.recall(a, scope=scope)}, {a, b})
+                self.assertFalse(review.same_claim(a, b))
+
+    def test_matching_timing_still_allows_repeats_and_added_detail(self):
+        first = self.db.remember("Run the backup before deployment")
+        repeat = self.db.remember("Run backup BEFORE the deployment")
+        self.assertEqual(repeat.id, first.id)
+        detail = self.db.remember("Run the backup before deployment on staging")
+        self.assertEqual(detail.status, "refined")
+        self.assertEqual(detail.replaced, [first.id])
+
+    def test_search_stopwords_can_reverse_an_instruction(self):
+        pairs = [
+            ("Turn on automatic backups", "Turn off automatic backups"),
+            ("Keep the timeout under 30 seconds", "Keep the timeout over 30 seconds"),
+            ("Keep the timeout below 30 seconds", "Keep the timeout above 30 seconds"),
+            ("Send the invoice from Alice to Bob", "Send the invoice to Alice from Bob"),
+            ("Deploy only on Fridays", "Deploy on Fridays"),
+            ("Archive logs but not reports", "Archive not logs but reports"),
+        ]
+        for i, (a, b) in enumerate(pairs):
+            for first, second in ((a, b), (b, a)):
+                with self.subTest(first=first, second=second):
+                    scope = f"pair/{i}/{first == a}"
+                    old = self.db.remember(first, scope=scope)
+                    new = self.db.remember(second, scope=scope)
+                    self.assertEqual(new.status, "created")
+                    self.assertEqual(self.db.remember(first, scope=scope).id, old.id)
+                    self.assertFalse(review.same_claim(first, second))
+
+    def test_added_schedule_can_still_refine_an_instruction(self):
+        first = self.db.remember("Turn on automatic backups")
+        detail = self.db.remember("Turn on automatic backups on Mondays")
+        self.assertEqual(detail.status, "refined")
+        self.assertEqual(detail.replaced, [first.id])
+
     def test_changed_value_survives_exact_and_near_matching(self):
         pairs = [("< 5", "> 5"), ("<=5", "<5"), ("≤ 60", "≥ 60"), ("-1", "+1"),
                  ("!=0", "=0"), ("C++", "C#"), ("5%", "5"), ("0.5", "0,5"),

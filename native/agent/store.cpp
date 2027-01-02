@@ -574,9 +574,10 @@ struct Store::Impl {
     static std::string image_path(const std::string& journal) { return journal + "-index"; }
 
     enum class Open { cached, replay, verify };
-    explicit Impl(const std::string& path, Open mode = Open::cached) : journal(path, mode == Open::verify) {
+    explicit Impl(const std::string& path, Open mode = Open::cached, bool owner_read = false)
+        : journal(path, owner_read || mode == Open::verify, owner_read) {
         auto lock = journal.lease(false);
-        if (mode == Open::cached && attach_image()) {
+        if (mode == Open::cached && attach_image(owner_read)) {
             sync(false);
             return;
         }
@@ -1148,7 +1149,7 @@ struct Store::Impl {
         }
         return out;
     }
-    bool attach_image();
+    bool attach_image(bool owner_read);
     bool save_image();
     enum class Selection { standard, complete, replies, speaker };
     std::vector<Passage> excerpts(const Branch& b, Revision at, const std::string& query, std::size_t k,
@@ -1400,8 +1401,8 @@ void Store::Impl::restore(Bytes body, off_t offset) {
 }
 
 // Map the state of a covered prefix. Only the heads of branches are copied.
-bool Store::Impl::attach_image() {
-    auto found = Image::open(image_path(journal.path()));
+bool Store::Impl::attach_image(bool owner_read) {
+    auto found = Image::open(image_path(journal.path()), owner_read);
     if (!found) return false;
     const auto& h = found->header();
     try {
@@ -1445,7 +1446,7 @@ bool Store::Impl::attach_image() {
         return true;
     } catch (...) {
         // Nothing here is authoritative. Let the caller replay a fresh handle.
-        unlink(image_path(journal.path()).c_str());
+        if (!owner_read) unlink(image_path(journal.path()).c_str());
         throw;
     }
 }
@@ -1624,13 +1625,17 @@ Revision Store::compact(Revision keep) {
     });
 }
 
-Store::Store(const std::string& path) {
+Store::Store(const std::string& path) : Store(path, false) {}
+
+Store::Store(const std::string& path, bool owner_read) {
     const auto open = [&] {
         try {
-            return std::make_unique<Impl>(path);
+            return std::make_unique<Impl>(path, Impl::Open::cached, owner_read);
         } catch (const Replaced&) {
             throw;
         } catch (const std::exception&) {
+            // An owner lookup must never bypass a refused index or change files.
+            if (owner_read) throw;
             // Replay everything. This also reports real damage in the journal.
             return std::make_unique<Impl>(path, Impl::Open::replay);
         }
@@ -1647,6 +1652,7 @@ Store::Store(const std::string& path) {
         }
     };
     impl_ = settle();
+    if (owner_read) return;
     // Pay for a new image only when the next session would replay enough to
     // notice. Then drop the replayed copy and share the mapped one.
     const auto covered = impl_->durable - impl_->replayed;
@@ -1685,6 +1691,12 @@ void Store::verify() {
 Revision Store::verify_file(const std::string& path) {
     const Impl fresh(path, Impl::Open::verify);
     return fresh.durable;
+}
+
+std::vector<Record> Store::lookup_file(const std::string& path, const std::string& query, std::size_t limit) {
+    Store store(path, true);
+    if (query.empty()) return store.browse("main", limit, 0).first;
+    return store.search("main", query, {}, limit, 0, false, {}, true);
 }
 
 std::optional<Result> Store::prior(const Command& c) {

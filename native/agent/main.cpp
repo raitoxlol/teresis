@@ -28,8 +28,9 @@ Json record(const Record& r) {
 template <class T, class F>
 Json each(const std::vector<T>& values, F&& make) {
     std::vector<Json> out;
+    out.reserve(values.size());
     for (const auto& v : values) out.push_back(make(v));
-    return Json::list(out);
+    return Json::list(std::move(out));
 }
 
 struct Models {
@@ -83,7 +84,8 @@ public:
         };
         try {
             const auto* given = message.find("params");
-            const Json params = given && !given->blank() ? *given : Json{};
+            const Json missing;
+            const Json& params = given && !given->blank() ? *given : missing;
             if (params.kind != Json::null && params.kind != Json::object) return error(-32602, "params must be an object");
             if (method->text == "initialize") return reply(*id, "result", hello(params));
             if (method->text == "ping") return reply(*id, "result", Json::ready("{}"));
@@ -98,9 +100,13 @@ public:
             if (!name || name->kind != Json::string || name->text.empty()) return error(-32602, "tools/call needs a tool name");
             try {
                 const auto* args = params.find("arguments");
-                const auto data = call(name->text, args && !args->blank() ? *args : Json::empty());
-                return reply(*id, "result", {{"content", content(dump(data, true))}, {"structuredContent", data},
-                                             {"isError", false}});
+                const Json empty = Json::empty();
+                auto data = call(name->text, args && !args->blank() ? *args : empty);
+                auto result = Json::empty();
+                result.fields.emplace_back("content", content(dump(data, true)));
+                result.fields.emplace_back("structuredContent", std::move(data));
+                result.fields.emplace_back("isError", false);
+                return reply(*id, "result", std::move(result));
             } catch (const UnknownTool&) {
                 return error(-32602, "unknown tool: " + name->text);
             } catch (const std::length_error& e) {
@@ -115,7 +121,9 @@ public:
 
 private:
     static std::string reply(const Json& id, const char* kind, Json body) {
-        return dump({{"jsonrpc", "2.0"}, {"id", id}, {kind, std::move(body)}}, false);
+        Json envelope{{"jsonrpc", "2.0"}, {"id", id}};
+        envelope.fields.emplace_back(kind, std::move(body));
+        return dump(envelope, false);
     }
     static Json content(std::string text) {
         return Json::list<Json>({{{"type", "text"}, {"text", std::move(text)}}});
@@ -414,6 +422,7 @@ void serve(Server& server) {
 
 constexpr auto help =
     "usage: teresis-agent --db PROJECT.agent --session NAME [--branch NAME] [--models [DIR]] [--fast]\n"
+    "       teresis-agent recall --db PROJECT.agent [QUERY] [-n N] [--json]\n"
     "       teresis-agent compact --db PROJECT.agent --keep-revisions N\n"
     "       teresis-agent verify --db PROJECT.agent\n"
     "\n"
@@ -425,6 +434,8 @@ constexpr auto help =
     "                      (default: ~/.cache/teresis/agent-models)\n"
     "  --fast              with --models: use the smaller, faster reader\n"
     "  --keep-revisions N  expire older history and keep this many recent revisions\n"
+    "  recall              search private main-branch facts or show recent entries\n"
+    "  -n, --k N           return up to 1–100 entries (default: 8)\n"
     "  verify              check the full journal without writing or repairing it\n"
     "  --version, --help\n";
 
@@ -436,21 +447,80 @@ std::string default_models() {
     return std::string(home) + "/.cache/teresis/agent-models";
 }
 
+std::string trimmed_query(std::string_view raw) {
+    if (raw.empty()) return {};
+    std::size_t first = raw.size(), last = 0, count = 0;
+    for (std::size_t i = 0; i < raw.size();) {
+        char32_t c;
+        const auto length = character(raw, i, c);
+        if (!length || ++count > 2048) throw Usage("use a search up to 2048 Unicode characters");
+        if (!is_space(c)) {
+            first = std::min(first, i);
+            last = i + length;
+        }
+        i += length;
+    }
+    if (!last) throw Usage("expected a nonblank search");
+    return std::string(raw.substr(first, last - first));
+}
+
+void recall(const std::string& db, const std::string& query, std::size_t limit, bool json) {
+    Guard guard;
+    std::u32string text;
+    auto rows = Store::lookup_file(db, query, limit);
+    const auto screen = [&] {
+        std::erase_if(rows, [&](const Record& r) {
+            return r.key.size() > 4096 || r.text.size() > 16000 ||
+                   !decode(r.key, text) || !guard.journal_field(text, false) ||
+                   !decode(r.text, text) || !guard.journal_field(text, true);
+        });
+    };
+    const bool refill = !query.empty() && limit < 100 && rows.size() == limit;
+    screen();
+    if (refill && rows.size() < limit) {
+        // Like JournalMemory, refill from one fresh snapshot. Never mix versions.
+        rows = Store::lookup_file(db, query, std::min<std::size_t>(100, limit + 10));
+        screen();
+        if (rows.size() > limit) rows.resize(limit);
+    }
+    if (json) {
+        send(dump(each(rows, [](const Record& r) {
+            return Json{{"id", std::to_string(r.id)}, {"key", r.key}, {"content", r.text}};
+        }), false));
+    } else {
+        for (const auto& r : rows) send(std::to_string(r.id) + "  [" + r.key + "]\n    " + r.text);
+        if (rows.empty()) send("(no memories)");
+    }
+}
+
 int run(int argc, char** argv) {
     std::map<std::string, std::string, std::less<>> options;
     std::vector<std::string> args(argv + 1, argv + argc);
     const bool compact = !args.empty() && args[0] == "compact";
     const bool verify = !args.empty() && args[0] == "verify";
-    if (compact || verify) args.erase(args.begin());
+    const bool lookup = !args.empty() && args[0] == "recall";
+    if (compact || verify || lookup) args.erase(args.begin());
+    std::optional<std::string> query;
     std::vector<std::string_view> allowed{"--db"};
     if (compact) allowed.push_back("--keep-revisions");
+    else if (lookup) allowed.insert(allowed.end(), {"--k", "--json"});
     else if (!verify) allowed.insert(allowed.end(), {"--session", "--branch", "--models", "--fast"});
     for (std::size_t i = 0; i < args.size(); ++i) {
+        if (lookup && (args[i] == "--" || !args[i].starts_with("-"))) {
+            if (args[i] == "--") {
+                ++i;
+                if (i + 1 != args.size()) throw Usage("expected one final search after --");
+            }
+            if (query) throw Usage("expected one search");
+            query = trimmed_query(args[i]);
+            continue;
+        }
         const auto equals = args[i].find('=');
-        const auto name = args[i].substr(0, equals);
+        auto name = args[i].substr(0, equals);
+        if (lookup && name == "-n") name = "--k";
         if (name == "--help" || name == "-h") { std::fputs(help, stdout); return 0; }
         if (name == "--version") { std::printf("teresis-agent %s\n", std::string(shared::version).c_str()); return 0; }
-        const bool flag = name == "--fast", optional = name == "--models";
+        const bool flag = name == "--fast" || name == "--json", optional = name == "--models";
         if (std::find(allowed.begin(), allowed.end(), name) == allowed.end()) throw Usage("unknown option " + name);
         if (options.contains(name)) throw Usage(name + " was given twice");
         const bool follows = i + 1 < args.size() && !args[i + 1].starts_with("--");
@@ -467,6 +537,17 @@ int run(int argc, char** argv) {
     };
     const auto& db = need("--db");
     if (!db.ends_with(".agent")) throw std::invalid_argument("use a separate .agent journal");
+    if (lookup) {
+        std::uint64_t limit = 8;
+        if (options.contains("--k")) {
+            Json k;
+            k.kind = Json::number;
+            k.text = need("--k");
+            if (!k.whole(100, limit) || !limit) throw Usage("use --k between 1 and 100");
+        }
+        recall(db, query.value_or(""), limit, options.contains("--json"));
+        return 0;
+    }
     if (verify) {
         send(dump({{"verified", true}, {"revision", Store::verify_file(db)}}, true));
         return 0;
