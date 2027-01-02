@@ -50,13 +50,13 @@ public:
     struct Tail {
         std::vector<Block> blocks;
         std::vector<Id> frequency;
-        Id pending = 0;
-        std::uint64_t epoch = 0;
+        Id last_doc = 0;
         void publish(Id id, Id tf) {
             if (blocks.empty() || blocks.back().index != id / 64)
                 blocks.push_back({0, id / 64, static_cast<Id>(frequency.size())});
             blocks.back().mask |= std::uint64_t{1} << (id % 64);
             frequency.push_back(tf);
+            last_doc = id;
         }
     };
     struct Term {
@@ -72,7 +72,6 @@ private:
     std::shared_ptr<const Image> image_;
     std::unordered_map<std::string, Tail> tails_;
     std::unordered_map<std::string, std::vector<std::string>> forms_;
-    std::uint64_t epoch_ = 0;
 
     const TermRow* row(Bytes word) const {
         return image_ ? image_->find<TermRow>(Part::terms, Part::term_slots, hash(word),
@@ -107,26 +106,7 @@ public:
     }
     std::size_t size() const { return lengths.size() - 1; }
 
-    Id append(std::string_view text) {
-        if (text.size() > UINT32_MAX) throw std::length_error("document limit exceeded");
-        const auto id = static_cast<Id>(size() + 1);
-        Id length = 0;
-        ++epoch_;
-        std::vector<Tail*> touched;
-        for (const auto& word : tokenize(text)) {
-            auto& list = tail(word);
-            if (list.epoch != epoch_) {
-                touched.push_back(&list);
-                list.epoch = epoch_;
-                list.pending = 0;
-            }
-            ++list.pending;
-            ++length;
-        }
-        lengths.push_back(length);
-        for (auto* list : touched) list->publish(id, list->pending);
-        return id;
-    }
+    Id append(std::string_view text);
     void restore_range(Id through) { lengths.tail.resize(through + 1 - lengths.base.size()); }
     void restore_term(const std::string& word, Id id, Id tf) {
         auto& list = tail(word);

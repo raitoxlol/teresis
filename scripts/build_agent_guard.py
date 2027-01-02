@@ -17,7 +17,7 @@ UNICODE = "16.0.0"
 sys.path.insert(0, str(ROOT / "src"))
 sys.modules.setdefault("teresis._mmap_native", mock.MagicMock())
 
-from teresis import __version__, secrets, threats  # noqa: E402
+from teresis import __version__, provenance, secrets, threats  # noqa: E402
 from teresis.agent_mcp import AgentServer  # noqa: E402
 from teresis.mcp import SUPPORTED  # noqa: E402
 
@@ -62,13 +62,16 @@ def rules():
     out = ["struct Rule { std::string_view kind, pattern; bool ignore_case, dot_all; };\n"]
     known = re.UNICODE | re.IGNORECASE | re.DOTALL
     for name, items in (("secret_rules", [(r.kind, r.pattern) for r in secrets._RULES]),
-                        ("threat_rules", [(pid, rx) for rx, pid in threats._COMPILED])):
+                        ("threat_rules", [(pid, rx) for rx, pid in threats._COMPILED]),
+                        ("journal_rules", [("memory_block", provenance._MEMORY_BLOCK)])):
         out.append(f"inline constexpr Rule {name}[] = {{\n")
         for kind, rx in items:
             assert not rx.flags & ~known, kind
             flags = ", ".join("true" if rx.flags & f else "false" for f in (re.IGNORECASE, re.DOTALL))
             out.append(f'    {{"{kind}", {raw(rx.pattern.removeprefix("(?i)"))}, {flags}}},\n')
         out.append("};\n")
+    out.append("inline constexpr std::string_view journal_markers[] = {\n    "
+               + ", ".join(raw(m) for m in provenance._LOWER_MARKERS) + "};\n")
     for name, words in (("placeholder_words", secrets._PLACEHOLDER_WORDS), ("not_passwords", secrets._NOT_PASSWORDS)):
         out.append(f"inline constexpr std::string_view {name}[] = {{\n    "
                    + ", ".join(f'"{w}"' for w in sorted(words)) + "};\n")

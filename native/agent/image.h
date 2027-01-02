@@ -183,14 +183,16 @@ class Image {
     Image() = default;
 public:
     // Null when there is nothing usable. Never an error: the journal decides.
-    static std::unique_ptr<Image> open(const std::string& path) {
-        const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+    static std::unique_ptr<Image> open(const std::string& path, bool owner_read = false) {
+        const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+        if (owner_read && fd < 0 && errno != ENOENT) syscheck(fd);
         if (fd < 0) return nullptr;
         File file(fd);
+        if (owner_read) require_private_file(fd);
         struct stat st{};
         if (fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_size < 4096) return nullptr;
         std::unique_ptr<Image> image(new Image);
-        image->path_ = path;
+        if (!owner_read) image->path_ = path;
         image->map_ = std::make_unique<Journal::Mapping>(fd, st.st_size);
         auto& h = image->header_;
         std::memcpy(&h, image->map_->bytes().data(), sizeof h);
@@ -210,7 +212,7 @@ public:
             auto& done = checked_[static_cast<unsigned>(p)];
             if (done.load(std::memory_order_acquire)) continue;
             if (!sound(p)) {
-                unlink(path_.c_str());
+                if (!path_.empty()) unlink(path_.c_str());
                 throw std::runtime_error("damaged agent index, reopen store to rebuild it");
             }
             done.store(true, std::memory_order_release);

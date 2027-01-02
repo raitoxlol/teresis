@@ -103,6 +103,24 @@ time filters require a SQLite workspace. Doctor verifies an existing
 journal read-only. Its SQLite write probe and embedder check only apply
 to a SQLite workspace.
 
+With a standalone C++ build that lists `recall` in its help, you can make
+these owner lookups without Python or SQLite.
+
+```sh
+teresis-agent recall --db "$file" "atlas/check-in" -n 5
+teresis-agent recall --db "$file" --json
+```
+
+Give an existing private `.agent` path. The command reads the main branch,
+prefers an exact key, and otherwise ranks by words. Use `-n` or `--k` for
+1 to 100 results (default 8). Put a query starting with a dash last,
+after `--`. Unsafe entries are hidden, so a page can be short. Both the
+journal and any index must be owner-only regular files without links.
+Lookup leaves both files unchanged and can use an existing index.
+Use `teresis-agent verify` to check the full history. The Python command
+still handles workspace discovery and SQLite. See the
+[standalone timing and compatibility checks](../bench/agent_roundtrip.md).
+
 With a native wheel, run `teresis agent-verify --db "$file"` for a read-only
 integrity check. It reports the verified revision as JSON and exits with
 an error if the file is missing or damaged. It does not check whether

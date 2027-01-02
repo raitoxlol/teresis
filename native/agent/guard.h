@@ -34,6 +34,20 @@ public:
         return {};
     }
 
+    // JournalMemory screens both fields, and applies structural_injected
+    // only to the body of a fact. MCP input rules remain separate.
+    bool journal_field(std::u32string_view text, bool body) const {
+        if (text.size() > 4000 || text.find(U'\0') != text.npos ||
+            std::all_of(text.begin(), text.end(), is_space) || secret(text) || !threat(text).empty()) return false;
+        if (!body) return true;
+        static const Pattern block(shared::journal_rules[0]);
+        const auto folded = lower(text);
+        if (folded.find(U"<memory-context") != folded.npos || block.search(text)) return false;
+        for (const auto marker : shared::journal_markers)
+            if (std::search(folded.begin(), folded.end(), marker.begin(), marker.end()) != folded.end()) return false;
+        return true;
+    }
+
 private:
     using View = std::u32string_view;
     static bool any_of(View chars, char32_t c) { return chars.find(c) != View::npos; }

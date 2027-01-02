@@ -42,15 +42,20 @@ public:
         if (at_ != source_.size()) fail();
         emit(root);
         steps_.push_back({Op::match});
+        index_starts();
     }
     std::size_t group(std::string_view name) const {
         for (const auto& [known, i] : names_) if (known == name) return i;
         throw std::logic_error("unknown group");
     }
     std::optional<Match> search(std::u32string_view text, std::size_t from = 0) const {
-        std::vector<std::uint64_t> seen((steps_.size() * (text.size() + 1) + 63) / 64);
-        for (; from <= text.size(); ++from)
-            if (auto found = run(text, from, seen)) return found;
+        std::vector<std::uint64_t> seen;
+        std::vector<Todo> todo;
+        for (; from <= text.size(); ++from) {
+            if (from == text.size() ? !nullable_ : text[from] < starts_.size() && !starts_[text[from]]) continue;
+            if (seen.empty()) seen.resize((steps_.size() * (text.size() + 1) + 63) / 64);
+            if (auto found = run(text, from, seen, todo)) return found;
+        }
         return {};
     }
 
@@ -241,14 +246,40 @@ private:
         }
         return in != set.negated;
     }
-    std::optional<Match> run(std::u32string_view text, std::size_t start, std::vector<std::uint64_t>& seen) const {
-        struct Todo { std::size_t step, at, slot, old; };
+    // Follow every path up to its first consuming step. Ignore assertions here:
+    // they can only rule out starts. Non-ASCII always goes to the full matcher.
+    void index_starts() {
+        std::vector<bool> visited(steps_.size());
+        std::vector<std::size_t> pending{0};
+        while (!pending.empty()) {
+            const auto pc = pending.back();
+            pending.pop_back();
+            if (visited[pc]) continue;
+            visited[pc] = true;
+            const auto& step = steps_[pc];
+            if (step.op == Op::match) {
+                nullable_ = true;
+                starts_.fill(true);
+                return;
+            }
+            if (step.op == Op::one) {
+                for (char32_t c = 0; c < starts_.size(); ++c)
+                    if (holds(sets_[step.a], c)) starts_[c] = true;
+                continue;
+            }
+            if (step.op == Op::fork) pending.push_back(step.b);
+            pending.push_back(step.op == Op::jump || step.op == Op::fork ? step.a : pc + 1);
+        }
+    }
+    struct Todo { std::size_t step, at, slot, old; };
+    std::optional<Match> run(std::u32string_view text, std::size_t start,
+                             std::vector<std::uint64_t>& seen, std::vector<Todo>& todo) const {
         Match match;
         match.text = text;
         const auto slot = [&](std::size_t i) -> std::size_t& {
             return i % 2 ? match.groups[i / 2].last : match.groups[i / 2].first;
         };
-        std::vector<Todo> todo{{0, start, none, 0}};
+        todo.push_back({0, start, none, 0});
         while (!todo.empty()) {
             auto [pc, at, restore, old] = todo.back();
             todo.pop_back();
@@ -292,6 +323,8 @@ private:
     }
 
     std::string_view source_;
+    std::array<bool, 128> starts_{};
+    bool nullable_ = false;
     bool fold_, dots_;
     std::size_t at_ = 0, groups_ = 0;
     std::vector<std::pair<std::string_view, std::size_t>> names_;

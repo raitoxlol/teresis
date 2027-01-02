@@ -136,6 +136,12 @@ struct File {
     File(const File&) = delete;
     ~File() { ::close(fd); }
 };
+inline void require_private_file(int fd) {
+    struct stat st{};
+    syscheck(fstat(fd, &st));
+    if (!S_ISREG(st.st_mode) || st.st_nlink != 1 || (st.st_mode & 0077) || st.st_uid != getuid())
+        throw std::invalid_argument("use an owner-only journal and index without links");
+}
 struct Lease {
     int fd;
     Lease(int value, int mode) : fd(value) { syscheck(flock(fd, mode)); }
@@ -218,10 +224,11 @@ class Journal {
     }
 
 public:
-    explicit Journal(const std::string& path, bool read_only = false)
+    explicit Journal(const std::string& path, bool read_only = false, bool owner_only = false)
         : path_(std::filesystem::absolute(path).string()),
           file_(open(path_.c_str(), (read_only ? O_RDONLY | O_NONBLOCK : O_CREAT | O_RDWR)
                                     | O_CLOEXEC | O_NOFOLLOW, 0600)) {
+        if (owner_only) require_private_file(file_.fd);
         auto lock = lease(!read_only);
         if (!size()) {
             if (read_only) corrupt();

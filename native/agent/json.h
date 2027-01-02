@@ -31,7 +31,14 @@ struct Json {
     static Json list(const std::vector<T>& values) {
         Json out;
         out.kind = array;
+        out.items.reserve(values.size());
         for (const auto& v : values) out.items.emplace_back(v);
+        return out;
+    }
+    static Json list(std::vector<Json>&& values) {
+        Json out;
+        out.kind = array;
+        out.items = std::move(values);
         return out;
     }
     static Json empty() { Json out; out.kind = object; return out; }
@@ -214,6 +221,15 @@ inline void write(std::string& out, const Json& v, bool ascii) {
         };
         out += '"';
         for (std::size_t at = 0; at < s.size();) {
+            // Copy ordinary ASCII in runs. Escape and validate everything else below.
+            const auto begin = at;
+            while (at < s.size()) {
+                const auto byte = static_cast<unsigned char>(s[at]);
+                if (byte < 0x20 || byte >= 0x7f || byte == '"' || byte == '\\') break;
+                ++at;
+            }
+            if (at != begin) out.append(s.substr(begin, at - begin));
+            if (at == s.size()) break;
             const char c = s[at];
             constexpr std::string_view from = "\"\\\b\f\n\r\t", to = "\"\\bfnrt";
             char32_t code = 0;
