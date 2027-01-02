@@ -59,24 +59,47 @@ def same_fact(a: str, b: str) -> bool:
 _SYMBOLS = re.compile(r"""((?:[^\w\s.,:;?'’"()-]|(?<!\w)-|[.,:](?=\d))+)\s*(\w*)""")
 
 
-_TIMING = re.compile(r"\b(?:before|after)\b")
+_DIRECTIONS = {word: pair for pair in (("before", "after"), ("on", "off"), ("to", "from"),
+                                       ("under", "over"), ("below", "above")) for word in pair}
+_DIRECTION_WORD = re.compile(r"\b(?:" + "|".join(_DIRECTIONS) + r")\b")
 
 
 class ClaimModifiers(NamedTuple):
     polarity: frozenset[str]
     symbols: list[tuple[str, str]]
-    timing: list[str]
+    directions: dict[tuple[str, str], list[str]]
+    qualified_order: list[str]
 
     def compatible_with(self, other: ClaimModifiers) -> bool:
-        # A refinement may add timing. If both instructions specify it, the
-        # sequence must agree even though search discards these stopwords.
-        return (self.polarity == other.polarity and self.symbols == other.symbols
-                and (not self.timing or not other.timing or self.timing == other.timing))
+        if self.polarity != other.polarity or self.symbols != other.symbols:
+            return False
+        # Added detail is fine ("turn on backups on Mondays"). Reversing a
+        # direction or swapping the roles of "to" and "from" is not.
+        for pair, words in self.directions.items():
+            theirs = other.directions.get(pair)
+            if theirs and words != theirs and len(set(words + theirs)) > 1:
+                return False
+        return not self.qualified_order or same_order(self.qualified_order, other.qualified_order)
 
 
 def claim_modifiers(text: str) -> ClaimModifiers:
     folded = _fact_form(text)
-    return ClaimModifiers(polarity(text), _SYMBOLS.findall(folded), _TIMING.findall(folded))
+    directions = {}
+    for word in _DIRECTION_WORD.findall(folded):
+        directions.setdefault(_DIRECTIONS[word], []).append(word)
+    words = tokens(text, keep_stopwords=True)
+    flags = _polarity(words)
+    if "only" in words:
+        flags = flags | {"only"}
+    # Search drops these words. Preserve what they qualify when comparing claims.
+    order = []
+    if flags & {"not", "no", "only"}:
+        for word in words:
+            if word.endswith("n't") or word == "dont":
+                order.append("not")
+            elif word in ("no", "not", "only") or word not in STOPWORDS:
+                order.append(_stem(word))
+    return ClaimModifiers(flags, _SYMBOLS.findall(folded), directions, order)
 
 
 def numbered_terms(terms: Iterable[str]) -> frozenset[str]:
@@ -322,8 +345,12 @@ _POLARITY_FORMS = {
 
 def polarity(text: str) -> frozenset[str]:
     """The polarity words in ``text``; every "n't" contraction counts as "not"."""
+    return _polarity(tokens(text, keep_stopwords=True))
+
+
+def _polarity(words: list[str]) -> frozenset[str]:
     out = set()
-    for tok in tokens(text, keep_stopwords=True):
+    for tok in words:
         if tok.endswith("n't") or tok == "dont":
             out.add("not")
         elif tok in _POLARITY:

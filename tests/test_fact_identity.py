@@ -39,6 +39,31 @@ class FactIdentityTest(unittest.TestCase):
         self.assertEqual(detail.status, "refined")
         self.assertEqual(detail.replaced, [first.id])
 
+    def test_search_stopwords_can_reverse_an_instruction(self):
+        pairs = [
+            ("Turn on automatic backups", "Turn off automatic backups"),
+            ("Keep the timeout under 30 seconds", "Keep the timeout over 30 seconds"),
+            ("Keep the timeout below 30 seconds", "Keep the timeout above 30 seconds"),
+            ("Send the invoice from Alice to Bob", "Send the invoice to Alice from Bob"),
+            ("Deploy only on Fridays", "Deploy on Fridays"),
+            ("Archive logs but not reports", "Archive not logs but reports"),
+        ]
+        for i, (a, b) in enumerate(pairs):
+            for first, second in ((a, b), (b, a)):
+                with self.subTest(first=first, second=second):
+                    scope = f"pair/{i}/{first == a}"
+                    old = self.db.remember(first, scope=scope)
+                    new = self.db.remember(second, scope=scope)
+                    self.assertEqual(new.status, "created")
+                    self.assertEqual(self.db.remember(first, scope=scope).id, old.id)
+                    self.assertFalse(review.same_claim(first, second))
+
+    def test_added_schedule_can_still_refine_an_instruction(self):
+        first = self.db.remember("Turn on automatic backups")
+        detail = self.db.remember("Turn on automatic backups on Mondays")
+        self.assertEqual(detail.status, "refined")
+        self.assertEqual(detail.replaced, [first.id])
+
     def test_changed_value_survives_exact_and_near_matching(self):
         pairs = [("< 5", "> 5"), ("<=5", "<5"), ("≤ 60", "≥ 60"), ("-1", "+1"),
                  ("!=0", "=0"), ("C++", "C#"), ("5%", "5"), ("0.5", "0,5"),
