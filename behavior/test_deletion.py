@@ -11,6 +11,33 @@ from .helpers import ScenarioCase
 
 class DeletionScenarios(ScenarioCase):
 
+    def test_confirmed_forget_keeps_a_single_contradictory_match(self):
+        srv = self.server()
+        for i, (saved, query) in enumerate((
+            ("Run the backup before deployment", "Run the backup after deployment"),
+            ("Turn on automatic backups", "Turn off automatic backups"),
+            ("Do not send launch notifications", "Send launch notifications"),
+            ("Atlas production database port 6600", "Atlas production database port 4400"),
+            ("Production server limit < 50", "Production server limit > 50"),
+            ("Alice owes Bob 500 dollars", "Bob owes Alice 500 dollars"),
+        )):
+            with self.subTest(query=query):
+                scope = f"project/case{i}"
+                mid = self.remember(srv, saved, scope=scope)
+                _, data = self.call(srv, "memory_forget", {"query": query, "scope": scope, "confirm": True})
+                self.assertEqual(data["forgotten"], 0)
+                self.assertEqual([c["id"] for c in data["candidates"]], [mid])
+                self.assertEqual(self.open_store().get(mid).content, saved)
+
+    def test_confirmed_forget_allows_a_partial_description_and_matching_numbers(self):
+        srv = self.server()
+        for saved, query in (("The upload script is /opt/tools/upload", "upload script"),
+                             ("Atlas production database port 6600", "Atlas database 6600")):
+            mid = self.remember(srv, saved)
+            _, data = self.call(srv, "memory_forget", {"query": query, "confirm": True})
+            self.assertEqual(data["id"], mid)
+            self.assertIsNone(self.open_store().get(mid))
+
     def test_hard_forget_leaves_no_trace_in_db_wal_or_export(self):
         """Given a distinctive fact saved over MCP (and updated once, so it has history),
         when memory_forget runs with its default (hard) mode,

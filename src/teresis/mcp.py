@@ -689,6 +689,22 @@ def _ttl_days(value: Any) -> float | None:
 parse_as_of = _temporal.parse_as_of
 
 
+def _matches_forget_description(query: str, content: str) -> bool:
+    """Veto a single keyword match when the description contradicts it."""
+    requested, saved = _text.term_seq(query), _text.term_seq(content)
+    if not _text.numbered_terms(requested) <= _text.numbered_terms(saved):
+        return False
+    want, have = _text.claim_modifiers(query), _text.claim_modifiers(content)
+    if set(requested) == set(saved):
+        # The same words can reverse the meaning, e.g. who owes whom.
+        if not _text.same_order(requested, saved):
+            return False
+    elif not want.symbols:
+        # A partial description like "upload script" needn't spell out a path.
+        have = have._replace(symbols=[])
+    return want.compatible_with(have)
+
+
 def _memory_line(m: Memory, max_chars: int) -> str:
     bits = [_rendering.prompt_label(m.kind), _rendering.prompt_label(m.scope)]
     if m.kind == "candidate":
@@ -1108,6 +1124,9 @@ class Server(StdioServer):
             if expected is not None and target.revision != expected:
                 text = (f"nothing deleted: [{target.id}] is not the revision you previewed ({expected}); it was "
                         f"changed or replaced since. Preview again.\n{listing}").rstrip()
+                return text, {"forgotten": 0, "candidates": cands}
+            if not _matches_forget_description(query, target.content):
+                text = f"Nothing deleted. The matching words may describe a different fact. Forget by id.\n{listing}"
                 return text, {"forgotten": 0, "candidates": cands}
             self._require_write(target.scope)
             n = self.store.forget(target.id, hard=a.get("hard", True), expected_revision=target.revision,
