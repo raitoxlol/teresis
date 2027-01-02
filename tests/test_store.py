@@ -57,6 +57,18 @@ class StoreTests(_StoreCase):
         self.assertEqual([r.id for r in self.s.recall("", tags=["west coast"])], [row.id])
         self.assertEqual(self.s.recall("", tags=["East Coast"]), [])
 
+    def test_edited_unicode_tags_match_after_reopening(self):
+        row = self.s.remember("Visit the pinball museum", tags=["KÖLN"])
+        self.assertEqual([m.id for m in self.s.recall("pinball", tags=["köln"])], [row.id])
+        self.s.update(row.id, tags=["MÜNCHEN", "City Trip"])
+        for read_only in (False, True):
+            with MemoryStore(self.path, read_only=read_only, embedder=None) as reader:
+                self.assertEqual(reader.get(row.id).tags, ["MÜNCHEN", "City-Trip"])
+                for query in ("", "pinball"):
+                    hits = reader.recall(query, tags=["München", "city trip"], touch=False)
+                    self.assertEqual([m.id for m in hits], [row.id])
+                    self.assertEqual(reader.recall(query, tags=["KÖLN"], touch=False), [])
+
     def test_backfill_keeps_completed_batches_and_retries_short_batch(self):
         class Embedder:
             name = "synthetic"

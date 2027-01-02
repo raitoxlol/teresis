@@ -408,6 +408,7 @@ class MemoryStore:
         else:
             c = sqlite3.connect(str(self.path), isolation_level=None, check_same_thread=False, timeout=self._busy)
         c.row_factory = sqlite3.Row
+        c.create_function("teresis_lower", 1, str.lower, deterministic=True)
         return c
 
     @staticmethod
@@ -424,6 +425,7 @@ class MemoryStore:
         c = sqlite3.connect(uri, uri=True, isolation_level=None, check_same_thread=False, timeout=self._busy)
         c.row_factory = sqlite3.Row
         try:
+            c.create_function("teresis_lower", 1, str.lower, deterministic=True)
             if query_only:
                 c.execute("PRAGMA query_only=ON")
             _ensure_openable(c, self.path)
@@ -2079,8 +2081,9 @@ class MemoryStore:
         if exclude_kinds:
             extra += f" AND m.kind NOT IN ({','.join('?' * len(exclude_kinds))})"
             eparams += list(exclude_kinds)
+        # Edited tags retain their spelling. SQLite's built-in lower only handles ASCII.
         for tag in tags or ():
-            extra += " AND instr(' ' || lower(m.tags) || ' ', ?) > 0"
+            extra += " AND instr(' ' || teresis_lower(m.tags) || ' ', ?) > 0"
             eparams.append(f" {_tag_name(tag).lower()} ")
         base_where = f"{active} AND {scope_sql}{extra}"
         base_params = [*aparams, *sparams, *eparams]
