@@ -48,7 +48,7 @@ def exercise_hermes(phase):
                 return result, args
 
             commit(action="add", content=FIRST)
-            correction = commit(action="replace", old_text=FIRST, content=SECOND)
+            correction = commit(action="patch", old_text=FIRST, content=SECOND)
             assert provider._store.browse()[0][0].text == SECOND
             deletion = commit(action="remove", old_text=SECOND)
             assert provider._store.browse()[1] == 0
@@ -56,11 +56,11 @@ def exercise_hermes(phase):
             current = provider._store.browse()[0][0]
             manager.notify_memory_tool_write(*correction)
             assert provider._store.browse()[0][0].id == current.id
-            commit(action="replace", old_text=FIRST, content=SECOND)
+            commit(action="patch", old_text=FIRST, content=SECOND)
             manager.notify_memory_tool_write(*deletion)
             assert provider._store.browse()[0][0].text == SECOND
-            commit(operations=[{"action": "replace", "old_text": SECOND, "content": FIRST},
-                               {"action": "replace", "old_text": FIRST, "content": THIRD}])
+            commit(operations=[{"action": "patch", "old_text": SECOND, "content": FIRST},
+                               {"action": "patch", "old_text": FIRST, "content": THIRD}])
             rows, total = provider._store.browse()
             assert total == 1 and rows[0].text == THIRD
         elif phase == "create":
