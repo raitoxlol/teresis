@@ -7,6 +7,7 @@ import re
 import unicodedata
 from collections.abc import Iterable
 from functools import lru_cache
+from typing import NamedTuple
 
 _WORD = re.compile(r"[\w][\w'’.-]*[\w]|[\w]", re.UNICODE)
 _CONTRACTIONS = frozenset(
@@ -58,8 +59,24 @@ def same_fact(a: str, b: str) -> bool:
 _SYMBOLS = re.compile(r"""((?:[^\w\s.,:;?'’"()-]|(?<!\w)-|[.,:](?=\d))+)\s*(\w*)""")
 
 
-def claim_modifiers(text: str) -> tuple[frozenset[str], list[tuple[str, str]]]:
-    return polarity(text), _SYMBOLS.findall(_fact_form(text))
+_TIMING = re.compile(r"\b(?:before|after)\b")
+
+
+class ClaimModifiers(NamedTuple):
+    polarity: frozenset[str]
+    symbols: list[tuple[str, str]]
+    timing: list[str]
+
+    def compatible_with(self, other: ClaimModifiers) -> bool:
+        # A refinement may add timing. If both instructions specify it, the
+        # sequence must agree even though search discards these stopwords.
+        return (self.polarity == other.polarity and self.symbols == other.symbols
+                and (not self.timing or not other.timing or self.timing == other.timing))
+
+
+def claim_modifiers(text: str) -> ClaimModifiers:
+    folded = _fact_form(text)
+    return ClaimModifiers(polarity(text), _SYMBOLS.findall(folded), _TIMING.findall(folded))
 
 
 def numbered_terms(terms: Iterable[str]) -> frozenset[str]:

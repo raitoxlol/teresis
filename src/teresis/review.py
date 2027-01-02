@@ -70,7 +70,7 @@ def claim_relation(a: str, b: str, *, min_overlap: float) -> str | None:
     na, nb = numbered_terms(ta), numbered_terms(tb)
     if containment(ta - na, tb - nb) < min_overlap:
         return None
-    if not same_order(sa, sb) or claim_modifiers(a) != claim_modifiers(b):
+    if not same_order(sa, sb) or not claim_modifiers(a).compatible_with(claim_modifiers(b)):
         return None
     if na == nb:
         return "same"

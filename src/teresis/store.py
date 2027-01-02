@@ -1202,7 +1202,7 @@ class MemoryStore:
         for row in rows:
             if row["pinned"] and (row["key"] or "").startswith("block."):
                 continue
-            if T.claim_modifiers(row["content"]) != modifiers:
+            if not modifiers.compatible_with(T.claim_modifiers(row["content"])):
                 continue
             old_seq = T.term_seq(row["content"])
             if not T.same_order(new_seq, old_seq):

@@ -14,6 +14,31 @@ class FactIdentityTest(unittest.TestCase):
         self.db = MemoryStore(":memory:", embedder=None, reranker=None)
         self.addCleanup(self.db.close)
 
+    def test_opposite_timing_is_neither_a_duplicate_nor_a_refinement(self):
+        before = "Run the backup before deployment"
+        after = "Run the backup after deployment"
+        for i, (a, b) in enumerate((
+            (before, after),
+            (after, before),
+            (before, "Run the backup AFTER deployment on staging"),
+            ("Check logs before release and after restart", "Check logs after release and before restart"),
+        )):
+            with self.subTest(a=a, b=b):
+                scope = f"p/{i}"
+                self.db.remember(a, scope=scope)
+                second = self.db.remember(b, scope=scope)
+                self.assertEqual(second.status, "created")
+                self.assertEqual({m.content for m in self.db.recall(a, scope=scope)}, {a, b})
+                self.assertFalse(review.same_claim(a, b))
+
+    def test_matching_timing_still_allows_repeats_and_added_detail(self):
+        first = self.db.remember("Run the backup before deployment")
+        repeat = self.db.remember("Run backup BEFORE the deployment")
+        self.assertEqual(repeat.id, first.id)
+        detail = self.db.remember("Run the backup before deployment on staging")
+        self.assertEqual(detail.status, "refined")
+        self.assertEqual(detail.replaced, [first.id])
+
     def test_changed_value_survives_exact_and_near_matching(self):
         pairs = [("< 5", "> 5"), ("<=5", "<5"), ("≤ 60", "≥ 60"), ("-1", "+1"),
                  ("!=0", "=0"), ("C++", "C#"), ("5%", "5"), ("0.5", "0,5"),
