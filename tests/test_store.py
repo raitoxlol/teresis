@@ -166,6 +166,19 @@ class StoreTests(_StoreCase):
         self.s.remember("Unrelated note about lunch plans", scope="p")
         self.assertEqual(self.s.recall("litstream", scope="p")[0].id, r.id)
 
+    def test_copied_search_terms_match_literal_and_normalized_spellings(self):
+        for i, (literal, normalized) in enumerate((("ＡＰＩ", "API"), ("ｶﾌｪ", "カフェ"), ("Straße", "Strasse"))):
+            scope = f"demo/{i}"
+            first = self.s.remember(f"Appointment near {literal}", key="one", scope=scope)
+            second = self.s.remember(f"Map for {normalized}", key="two", scope=scope)
+            for indexed in (False, True):
+                if indexed:
+                    for n in range(24):
+                        self.s.remember("Unrelated reminder", key=f"filler{n}", scope=scope)
+                with self.subTest(literal=literal, indexed=indexed):
+                    hits = self.s.recall(literal, scope=scope, touch=False)
+                    self.assertEqual({m.id for m in hits}, {first.id, second.id})
+
     def test_ttl_expiry_and_maintain(self):
         self.s.remember("Temporary freeze on merges", scope="p", ttl_days=1)
         self.assertEqual(len(self.s.recall("freeze", scope="p")), 1)

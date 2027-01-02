@@ -246,6 +246,12 @@ def fts_query(text: str) -> str | None:
     toks = tokens(text)
     if not toks:
         toks = tokens(text, keep_stopwords=True)
+    # FTS5 indexes the original text. Keep literal forms it doesn't fold like
+    # Python does (e.g. ＡＰＩ → api, Straße → strasse) alongside normalized ones.
+    if not text.isascii():
+        for word in _WORD.findall(text.lower()):
+            if not word.isascii() and unicodedata.normalize("NFKC", word).casefold() != word:
+                toks.append(word)
     toks = list(dict.fromkeys(toks))
     if not toks:
         return None
