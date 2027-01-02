@@ -1,12 +1,10 @@
 // The header, footer and small parts every page shares.
 import {useEffect, useRef, useState} from 'react';
+import {PETALS} from './lotus';
 import {GUIDES} from './guideLinks';
 import {GITHUB, GUIDE, RESULTS_URL} from './data';
 
 export const BASE = import.meta.env.BASE_URL;
-export const seasonal = import.meta.env.VITE_SEASON !== 'default';
-export const seasonKey = 'teresis.season';
-export const artBase = (winter: boolean) => `${BASE}art/${winter ? 'winter-' : ''}`;
 // Assets use Vite's trailing slash. The public host redirects /teresis/ to /teresis.
 export const HOME = BASE.replace(/\/$/, '') || '/';
 export const LICENSE = `${GITHUB}/blob/main/LICENSE`;
@@ -71,6 +69,27 @@ export function CopyButton({text, label = 'Copy commands'}: {text: string; label
   );
 }
 
+function Wordmark() {
+  return (
+    <span className="wordmark">
+      <svg viewBox="0 0 156 136" aria-hidden="true"><path d={PETALS.join('')} /></svg>
+      Teresis
+    </span>
+  );
+}
+
+export function LotusPrint({hero = false}: {hero?: boolean}) {
+  return (
+    <div className="lotus-print">
+      <img alt="" width="1254" height="1254"
+        src={`${BASE}art/lotus-640.avif`}
+        srcSet={`${BASE}art/lotus-640.avif 640w, ${BASE}art/lotus-1254.avif 1254w`}
+        sizes={hero ? '(max-width: 760px) 90vw, (max-width: 1023px) and (orientation: portrait) 540px, (max-width: 1440px) 49vw, 700px' : '(max-width: 960px) 100vw, 480px'}
+        fetchPriority={hero ? 'high' : 'auto'} />
+    </div>
+  );
+}
+
 // system.js (loaded on every page) opens and closes the phone menu.
 export type NavPage = 'benchmarks' | 'compare' | 'pricing' | 'questions';
 
@@ -78,12 +97,11 @@ export function SiteNav({home = false, current}: {home?: boolean; current?: NavP
   const to = (hash: string) => (home ? `#${hash}` : `${HOME}#${hash}`);
   const page = (name: NavPage) => ({href: `${BASE}${name}`, 'aria-current': current === name ? ('page' as const) : undefined});
   return (
-    <>
     <header className="nav nav--centre">
       <div className="wrap nav__bar">
         <a className="skip-link" href="#top">Skip to content</a>
         <a className="nav__logo" href={home ? '#top' : HOME} aria-label="Teresis home">
-          <img src={`${BASE}logos/teresis-lockup.svg`} alt="Teresis" width="108" height="28" />
+          <Wordmark />
         </a>
         <nav className="nav__links" id="site-navigation" aria-label="Main">
           <div className="nav__item"><a className="nav__link" href={to('how')}>Demo</a></div>
@@ -103,8 +121,6 @@ export function SiteNav({home = false, current}: {home?: boolean; current?: NavP
         </button>
       </div>
     </header>
-    <div className="garland" aria-hidden="true" />
-    </>
   );
 }
 
@@ -115,7 +131,7 @@ export function FooterLinks({home = false}: {home?: boolean}) {
     <div className="foot">
       <div className="grid">
         <div className="foot__news span-4">
-          <img loading="lazy" src={`${BASE}logos/teresis-lockup-white.svg`} alt="Teresis" width="108" height="28" />
+          <Wordmark />
           <form className="form" data-endpoint={waitlist} action={waitlist} method="post" data-sent="You are subscribed to release notes."
             data-edited="The previous address is subscribed. Submit again to add this one."
             data-failed="Couldn’t subscribe. Check your connection and try again.">
@@ -134,6 +150,7 @@ export function FooterLinks({home = false}: {home?: boolean}) {
           <h3>Product</h3>
           <a href={to('how')}>How it works</a>
           <a href={to('install')}>Install</a>
+          <a href={to('release')}>Release film</a>
           <a href={`${BASE}benchmarks`}>Benchmarks</a>
           <a href={`${BASE}compare`}>Compare</a>
           <a href={`${BASE}pricing`}>Pricing</a>
@@ -153,7 +170,6 @@ export function FooterLinks({home = false}: {home?: boolean}) {
           <a href={`${GUIDE}#everett--teresis`} {...external(GITHUB)}>Everett + Teresis</a>
         </div>
       </div>
-      {seasonal && <p className="foot__wish">Merry Christmas from Teresis.</p>}
       <p className="foot__legal">Teresis is free and open source. Product names and logos are trademarks of their owners.</p>
     </div>
   );

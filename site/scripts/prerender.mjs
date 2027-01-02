@@ -4,7 +4,7 @@ import {pathToFileURL} from 'node:url';
 
 const root = resolve(import.meta.dirname, '..');
 const templatePath = resolve(root, 'dist/index.html');
-let template = readFileSync(templatePath, 'utf8');
+const template = readFileSync(templatePath, 'utf8');
 const rootMarker = '<div id="root"></div>';
 
 if (!template.includes(rootMarker)) {
@@ -13,19 +13,13 @@ if (!template.includes(rootMarker)) {
 
 const serverEntry = pathToFileURL(resolve(root, 'dist-server/entry-server.js')).href;
 const {
-  seasonal, seasonKey, renderHome, renderCompare, renderBenchmarks, renderQuestions, renderAnswer,
+  renderHome, renderCompare, renderBenchmarks, renderQuestions, renderAnswer,
   renderPricing, renderVsMem0, renderAlternatives,
   ANSWERS, FAQ, HOME_FAQ, WHAT_IS, RELEASE, ARCH_TABLES, BENCH_FAQ, PARTS, REPRO,
   PRICING_FAQ, VS_MEM0_FAQ, ALTERNATIVES_FAQ,
 } = await import(serverEntry);
-const card = seasonal ? 'og-winter.png' : 'og-card.png';
-const poster = seasonal ? 'winter-north-pier.webp' : 'north-pier.webp';
-if (seasonal) {
-  // Set before first paint, so a visitor who turned Christmas off never sees it flash.
-  template = template.replace('<head>', `<head>\n<script>try{if(sessionStorage.getItem('${seasonKey}')==='default')throw 0;document.documentElement.setAttribute('data-christmas','')}catch(e){if(e!==0)document.documentElement.setAttribute('data-christmas','')}</script>`);
-  template = template.replaceAll('/og-card.png', `/${card}`)
-    .replaceAll(/("(?:og|twitter):image:alt" content=")[^"]+/g, '$1Teresis. Hermes Agent remembers. Christmas trees, a red cottage and winter berries in a snowy meadow.');
-}
+const card = 'og-card.png';
+const poster = 'north-pier.webp';
 const asFaq = (items) => items.map(({q, a}) => ({question: q, answer: a.replace(/`/g, '')}));
 
 function inject(templateHtml, appHtml) {
@@ -160,8 +154,29 @@ const analyticsChunk = readdirSync(resolve(root, 'dist/app')).find((file) => /^a
 if (!analyticsChunk) throw new Error('dist/app is missing the analytics entry chunk');
 
 // Copy buttons on static pages: no React, so a few lines of plain script.
-const copyScript = `<script>document.addEventListener('click',async(e)=>{const b=e.target.closest('[data-copy]');if(!b)return;const t=b.getAttribute('data-copy');try{await navigator.clipboard.writeText(t)}catch{const a=document.createElement('textarea');a.value=t;a.style.position='fixed';a.style.opacity='0';document.body.append(a);a.select();document.execCommand('copy');a.remove()}const l=b.textContent;b.textContent='Copied';setTimeout(()=>{b.textContent=l},1600)})</script>`;
-
+const copyScript = `<script>
+document.addEventListener('click', async event => {
+  const button = event.target.closest('[data-copy]');
+  if (!button) return;
+  const code = button.closest('.code-window').querySelector('code');
+  let message;
+  try {
+    await navigator.clipboard.writeText(button.dataset.copy);
+    message = 'Copied';
+  } catch {
+    const range = document.createRange();
+    range.selectNodeContents(code);
+    const selection = window.getSelection();
+    selection.removeAllRanges();
+    selection.addRange(range);
+    message = 'Text selected. Copy it manually.';
+  }
+  const status = button.closest('.code-window').querySelector('[role=status]');
+  status.textContent = message;
+  clearTimeout(status.timer);
+  status.timer = setTimeout(() => status.textContent = '', 3500);
+});
+</script>`;
 // A static page under /teresis/<slug>: its own title, description and canonical, the shared
 // JSON-LD graph, and no React bundle. Public enhancement scripts (navigation, forms) remain.
 function staticPage({slug, title, description, appHtml, faq, copy, extra}) {
@@ -190,13 +205,6 @@ function staticPage({slug, title, description, appHtml, faq, copy, extra}) {
     `<script type="module" src="/teresis/app/${analyticsChunk}"></script>`,
   ];
   if (copy) tags.push(copyScript);
-  if (seasonal) tags.push(`<script>
-    try {
-      if (sessionStorage.getItem('${seasonKey}') === 'default') {
-        document.querySelectorAll('[data-default-src]').forEach(img => img.src = img.dataset.defaultSrc);
-      }
-    } catch {}
-  </script>`);
   html = html.replace('</body>', `${tags.join('\n')}\n</body>`);
   const path = resolve(root, `dist/${slug}/index.html`);
   mkdirSync(dirname(path), {recursive: true});
@@ -302,7 +310,7 @@ const alternativesPath = staticPage({
 });
 
 const checks = [
-  [templatePath, 'Tell Hermes once'],
+  [templatePath, 'What Hermes remembers'],
   [templatePath, `"softwareVersion":"${RELEASE.version.slice(1)}","dateModified":"${RELEASE.date}","downloadUrl":"${RELEASE.pypi}"`],
   [comparePath, 'How does Teresis compare with other memory tools?'],
   [benchmarksPath, 'LoCoMo retrieval'],
@@ -361,16 +369,10 @@ for (const name of ['teresis-0.7.0.mp4', 'teresis-0.7.0.vtt', poster]) {
   }
 }
 
-// Validate every responsive variant, including the original art used by the switch.
-const artwork = new Set(readdirSync(resolve(root, 'dist/art')));
-for (const prefix of seasonal ? ['', 'winter-'] : ['']) {
-  for (const name of ['backdrop-day', 'backdrop-dusk', 'backdrop-night', 'still-faq', 'backdrop-meadow', 'backdrop-meadow-portrait']) {
-    for (const size of name.startsWith('backdrop-meadow') ? [''] : ['', '-640']) {
-      const file = `${prefix}${name}${size}.webp`;
-      if (!artwork.has(file) || (Boolean(prefix) === seasonal && !homeHtml.includes(`/teresis/art/${file}`))) {
-        throw new Error(`Missing scene: ${file}`);
-      }
-    }
+// Both resolutions must be present in the initial HTML, before React runs.
+for (const name of ['lotus-640.avif', 'lotus-1254.avif']) {
+  if (!homeHtml.includes(`/teresis/art/${name}`) || !readdirSync(resolve(root, 'dist/art')).includes(name)) {
+    throw new Error(`Missing lotus print: ${name}`);
   }
 }
 

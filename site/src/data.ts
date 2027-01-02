@@ -143,6 +143,6 @@ export const RESULTS_URL = `${GITHUB}/tree/main/bench/results`;
 const version = 'v0.9.0';
 export const INSTALL = 'uv tool install teresis';
 export const PIP_INSTALL = 'pip install teresis';
-export const UVX = 'uvx teresis';
+export const PRACTICE = 'uv tool run teresis ui --demo';
 export const SETUP_MCP = 'teresis setup --only claude-code,codex,cursor';
 export const RELEASE = {version, date: '2026-12-27', url: `${GITHUB}/releases/tag/${version}`, pypi: `https://pypi.org/project/teresis/${version.slice(1)}/`};

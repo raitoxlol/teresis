@@ -32,20 +32,17 @@ async function checkLayout(page) {
     const issues = await page.evaluate(() => {
       const rect = sel => document.querySelector(sel).getBoundingClientRect();
       const problems = [];
-      const intro = rect('.opening__side');
-      const agent = rect('.opening__agent');
-      const word = rect('.opening__word span');
+      const title = rect('#hero-title');
+      const print = rect('.opening .lotus-print');
+      const action = rect('.opening .demo-link');
       if (document.documentElement.scrollWidth > innerWidth) problems.push('page overflow');
-      // The opening clips its contents, so a page-width check alone misses a cut-off link.
-      if (rect('.opening__side a:last-child').right > innerWidth) problems.push('release link clipped');
-      if (innerWidth >= 640 && agent.right > intro.left) problems.push('intro runs into heading');
-      if (innerWidth >= 640 && intro.bottom > word.top + word.height * .1) problems.push('actions cover lettering');
+      if (action.right > innerWidth || action.bottom > rect('#hero').bottom) problems.push('action clipped');
+      if (title.right > print.left + 1 && action.bottom > print.top) problems.push('print overlaps text');
+      if (rect('.nav__toggle').width === 0 && rect('.nav__logo').right > rect('.nav__links').left) problems.push('navigation overlaps');
       if (rect('.proof__chart h3').bottom > rect('.proof__chart dd span').top) problems.push('score covers chart title');
-      const plant = document.querySelector('.meadow-plant');
-      if (plant && plant.getBoundingClientRect().right > rect('.meadow-settings').left) problems.push('controls overlap');
       if (innerWidth === 390) {
         const demo = rect('#how');
-        if (rect('.versions').bottom - demo.top > innerHeight) problems.push('demo needs another scroll');
+        if (rect('.versions').bottom - demo.top + rect('.nav').height > innerHeight) problems.push('demo needs another scroll');
       }
       return problems;
     });
@@ -76,7 +73,7 @@ async function checkDemo(page) {
   const reply = page.locator('.conversation .bubble:last-child');
   assert((await reply.innerText()).includes(example));
   await button(page, 'Previous note').tap();
-  assert((await reply.innerText()).includes('unsweetened'));
+  assert((await reply.innerText()).includes('Saturday at 10'));
   await button(page, 'Current note').tap();
   await input.fill(example);
   await input.press('Enter');
@@ -153,13 +150,33 @@ try {
   });
   await page.goto(url);
   await checkLayout(page);
-  if (await page.locator('.season').count()) {
-    await page.locator('.season').click();
-    await checkLayout(page);
-  }
+  await button(page, 'Plant a flower').press('Enter');
+  await page.reload();
+  await settled(page);
+  assert.equal(await page.locator('.closing .garden__row svg').count(), 1);
+  await page.locator('.demo-link').click();
+  assert(page.url().endsWith('#how'));
   await checkDemo(page);
+  await page.locator('.opening a[href="#install"]').click();
+  assert(page.url().endsWith('#install'));
   await checkInstall(page);
   await checkReleaseNotes(page);
+  await button(page, 'Play the 0.7 film').click();
+  assert(await page.locator('video[controls]').isVisible());
+  await page.locator('#release summary').click();
+  assert(await page.locator('#transcript').isVisible());
+
+  for (const path of ['benchmarks', 'hermes-agent-memory']) {
+    await page.goto(url + path);
+    await settled(page);
+    const copy = page.locator('button[data-copy]').first();
+    await copy.click();
+    assert.equal(await page.evaluate(() => window.copied), await copy.getAttribute('data-copy'));
+    await page.evaluate(() => { window.deny = true; });
+    await copy.click();
+    await page.locator('.copy-status').first().filter({hasText: 'manually'}).waitFor();
+    assert.equal(await page.evaluate(() => window.getSelection().toString()), await copy.getAttribute('data-copy'));
+  }
 
   const plain = await browser.newPage({javaScriptEnabled: false, viewport: {width: 390, height: 844}});
   await plain.route('**/*', localOnly);
@@ -170,7 +187,7 @@ try {
   assert((await plain.locator('.install__notes').innerText()).includes('--no-capture-turns'));
   assert(await plain.locator('video[controls]').isVisible());
   assert.deepEqual(errors, []);
-  console.log('Home OK · 7 sizes, menu, demo, saved note, reset, installation, clipboard recovery, release notes and no JS');
+  console.log('Home OK · 7 sizes, menu, demo, saved note, reset, installation, clipboard recovery, release notes, film controls, guide commands and no JS');
 } finally {
   await browser?.close();
   await server.close();

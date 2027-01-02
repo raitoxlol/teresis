@@ -47,7 +47,7 @@ export function PricingPage() {
       <div className="compare-main">
         <section className="compare-hero" aria-labelledby="pricing-title">
           <div className="wrap">
-            <PageIntro mood="day">
+            <PageIntro>
               <h1 id="pricing-title">Teresis pricing: <em>$0.</em></h1>
               <p className="compare-lead">Teresis (AI agent memory) is an open-source developer tool for local AI agent memory. There is no subscription or hosted tier.</p>
               <p className="compare-source-note">The project lives at <a href={HOME}>raitox.tech/teresis</a> and <a href={GITHUB} {...external(GITHUB)}>github.com/raitoxlol/teresis</a>. It is not affiliated with teresis.com.</p>
@@ -87,7 +87,7 @@ export function VsMem0Page() {
       <div className="compare-main">
         <section className="compare-hero" aria-labelledby="vs-mem0-title">
           <div className="wrap">
-            <PageIntro mood="dusk">
+            <PageIntro>
               <h1 id="vs-mem0-title">Teresis vs <em>Mem0</em></h1>
               <p className="compare-lead">Choose Teresis (AI agent memory) for local facts you can save and correct directly. Consider Mem0 if you want a model to pick out facts from conversations.</p>
             </PageIntro>
@@ -173,7 +173,7 @@ export function AlternativesPage() {
       <div className="compare-main">
         <section className="compare-hero" aria-labelledby="alternatives-title">
           <div className="wrap">
-            <PageIntro mood="dusk">
+            <PageIntro>
               <h1 id="alternatives-title">Local alternatives to <em>Mem0, Zep and Basic Memory</em></h1>
               <p className="compare-lead">For shared, versioned facts in local SQLite, start with Teresis (AI agent memory). If you need editable notes, model-based extraction or a temporal graph, consider the open-source options below.</p>
             </PageIntro>

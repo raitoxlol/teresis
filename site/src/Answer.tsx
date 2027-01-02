@@ -22,7 +22,7 @@ export function AnswerPage({page}: {page: AnswerPageData}) {
       <div className="compare-main answer-main">
         <section className="compare-hero answer-hero" aria-labelledby="answer-title">
           <div className="wrap">
-            <PageIntro mood="meadow">
+            <PageIntro>
               <p className="compare-kicker"><a href={HOME}>Teresis</a> · Question</p>
               <h1 id="answer-title">{page.question}</h1>
               <div className="answer-lead">
@@ -35,6 +35,7 @@ export function AnswerPage({page}: {page: AnswerPageData}) {
                 <span>{page.command.label}</span>
                 <button className="btn btn--secondary copy-button" type="button" data-copy={page.command.code} aria-label={`Copy: ${page.command.label}`}>Copy</button>
               </div>
+              <p className="copy-status" role="status" />
               <pre><code>{page.command.code}</code></pre>
             </div>
             <p className="answer-note"><Inline text={page.command.note} /></p>
