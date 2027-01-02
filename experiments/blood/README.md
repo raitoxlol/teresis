@@ -446,9 +446,12 @@ an entry, or a posting part is damaged, Blood falls back to full replay.
 C++ can refuse one call upon discovering damaged postings. `image_dump JOURNAL
 image|replay` prints either state for verify_image.py to compare.
 
-The server also writes that image (`image_write.blood`), when the C++ would: after
-an open replayed at least a sixteenth of what came before, between 256 and 2048
-revisions. Each part is written to the file as it is finished, through one
+The server writes an image on open at the same thresholds as C++. The
+revision threshold is one sixteenth of the covered revisions, bounded
+between 256 and 2,048. Bulk imports can also trigger a save at 16,384 new
+records or one sixteenth of the mapped records, whichever is larger. Only
+records beyond the existing image count toward this second threshold.
+Each part is written to the file as it is finished, through one
 MiB buffer. The file is the one `save_image` in store.cpp writes, byte for byte:
 the old image, or a compacted file's base, plus what was replayed since, with
 rows and strings in the order the C++ maps and sets would give. It goes to a
