@@ -4,9 +4,9 @@ Teresis (AI agent memory) is a free, open-source memory provider for Hermes Agen
 
 - Product https://www.raitox.tech/teresis
 - Source https://github.com/raitoxlol/teresis
-- Teresis 0.9.0 on PyPI (2026-12-27) https://pypi.org/project/teresis/0.9.0/
-- GitHub release v0.9.0 https://github.com/raitoxlol/teresis/releases/tag/v0.9.0
-- [Private journals for Hermes and Studio](https://github.com/raitoxlol/teresis/blob/v0.9.0/docs/agent-engine.md#use-one-journal-in-hermes-and-studio) let a profile share facts and corrections without SQLite. Existing SQLite profiles stay in place. Keep SQLite for automatic conversation capture and shared scopes.
+- Teresis 0.9.1 on PyPI (2027-01-02) https://pypi.org/project/teresis/0.9.1/
+- GitHub release v0.9.1 https://github.com/raitoxlol/teresis/releases/tag/v0.9.1
+- [Private journals for Hermes and Studio](https://github.com/raitoxlol/teresis/blob/v0.9.1/docs/agent-engine.md#use-one-journal-in-hermes-and-studio) let a profile share facts and corrections without SQLite. Existing SQLite profiles stay in place. Keep SQLite for automatic conversation capture and shared scopes.
 - Latest CLI release https://github.com/raitoxlol/teresis/releases/latest
 - Documentation https://github.com/raitoxlol/teresis/blob/main/docs/guide.md
 
