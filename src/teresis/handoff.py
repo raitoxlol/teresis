@@ -311,7 +311,7 @@ def _action(item, client, writable):
     return "wait"
 
 
-def inbox(store, scope, client, *, writable, state="open", limit=20, offset=0, states=None):
+def inbox(store, scope, client, *, writable, state="open", limit=20, offset=0, states=None, visible=None):
     """Caller holds the grant-checked read snapshot. Never expose artifact text or digests."""
     if state not in ("open", "done", "all"):
         raise ValueError("state must be open, done or all")
@@ -325,6 +325,8 @@ def inbox(store, scope, client, *, writable, state="open", limit=20, offset=0, s
     from . import continuation, goals
     linked = goals.inbox_bindings(store._conn, scope)
     for item in _tasks(store, scope, states=states):
+        if visible is not None and not visible(item["id"]):
+            continue
         binding = linked.get(item["id"])
         if binding and not _done(item):
             if binding["stopped"]:
