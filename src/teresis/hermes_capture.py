@@ -197,6 +197,10 @@ class NativeDialogue:
             home TEXT NOT NULL, session TEXT NOT NULL, role TEXT NOT NULL,
             native_id INTEGER NOT NULL, native_uid TEXT, stamp REAL NOT NULL, digest TEXT NOT NULL)""")
         binding = (self.home_id, session, role, row["id"], row["message_uid"], row["timestamp"], fingerprint(body))
+        # A numeric capture ID can look like a card number. Match the stored
+        # redacted pointer, but require the original binding digest in that case.
+        pointer = f"Hermes dialogue reference {mid}"
+        stored = secrets.redact_secrets(pointer)[0] if mid.isdigit() else pointer
         result = db.execute("""INSERT INTO hermes_native_refs
             SELECT id, ?, ?, ?, ?, ?, ?, ? FROM memories
             WHERE id=? AND scope=? AND source=? AND kind='episode' AND deleted_at IS NULL AND content=?
@@ -205,15 +209,15 @@ class NativeDialogue:
                      OR EXISTS (SELECT 1 FROM hermes_native_refs r
                                 WHERE r.memory_id=memories.id AND r.native_uid IS NOT NULL AND r.native_uid=?))))
             AND json_extract(meta, '$.observed_at')=?
-            AND (json_extract(meta, '$.native_digest') IS NULL OR json_extract(meta, '$.native_digest')=?)
+            AND ((? AND json_extract(meta, '$.native_digest') IS NULL) OR json_extract(meta, '$.native_digest')=?)
             ON CONFLICT(memory_id) DO UPDATE SET native_id=excluded.native_id
             WHERE hermes_native_refs.home=excluded.home AND hermes_native_refs.session=excluded.session
               AND hermes_native_refs.role=excluded.role AND hermes_native_refs.native_uid IS NOT NULL
               AND hermes_native_refs.native_uid=excluded.native_uid
               AND hermes_native_refs.stamp=excluded.stamp AND hermes_native_refs.digest=excluded.digest""",
-                            [*binding, mid, self.scope, NATIVE, f"Hermes dialogue reference {mid}",
+                            [*binding, mid, self.scope, NATIVE, stored,
                              row["id"], row["message_uid"], row["message_uid"], row["message_uid"],
-                             row["timestamp"], self.binding_digest(session, role, body)])
+                             row["timestamp"], stored == pointer, self.binding_digest(session, role, body)])
         return bool(result.rowcount or db.execute(
             "SELECT 1 FROM hermes_native_refs WHERE memory_id=? AND home=? AND session=? AND role=?"
             " AND native_id=? AND native_uid IS ? AND stamp=? AND digest=?", [mid, *binding]).fetchone())
