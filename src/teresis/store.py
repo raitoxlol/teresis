@@ -3703,17 +3703,25 @@ class MemoryStore:
             self._touch(list(chosen))
         return "".join(fragments) + closing
 
-    def find(self, content: str, *, scope: str | None = None) -> Memory | None:
-        """The active memory whose normalized content equals ``content`` (newest first)."""
+    def find(self, content: str, *, scope: str | None = None, exclude_kinds: Sequence[str] = (),
+             prefer_source: str | None = None) -> Memory | None:
+        """Find the newest active match, checking a preferred source first if supplied."""
         active, aparams = self._active_sql("m")
         sql = f"SELECT * FROM memories m WHERE content_hash IN (?,?) AND {active}"
         params: list[Any] = [T.content_hash(content), T.legacy_sync_hash(content), *aparams]
         if scope:
             sql += " AND scope=?"
             params.append(scope.strip("/"))
+        if exclude_kinds:
+            sql += f" AND kind NOT IN ({','.join('?' * len(exclude_kinds))})"
+            params.extend(exclude_kinds)
+        sql += " ORDER BY "
+        if prefer_source is not None:
+            sql += "(source IS ?) DESC, "
+            params.append(prefer_source)
         with self._lock:
             self._ensure_fresh()
-            rows = self._conn.execute(sql + " ORDER BY updated_at DESC", params)
+            rows = self._conn.execute(sql + "updated_at DESC", params)
             return next((Memory.from_row(r) for r in rows if T.same_fact(r["content"], content)), None)
 
     def feedback(self, memory_id: str, helpful: bool, *, step: float = 0.1, by: str | None = None,

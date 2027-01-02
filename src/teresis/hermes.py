@@ -1063,12 +1063,18 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
         if action in ("add", "replace") and content and _threats.first_threat(content):
             return  # Hermes' own scanner normally stops this first; never mirror it if it slips through
         try:
+            # A transcript or pending suggestion can repeat a saved fact verbatim.
+            # Prefer the mirror, falling back to the standing memory an add may have reused.
+            previous = prev or (content if action == "remove" else None)
+            old = None
+            if action in ("replace", "remove") and previous:
+                old = self._store.find(previous, scope=scope, exclude_kinds=("episode", _prov.CANDIDATE_KIND),
+                                       prefer_source="hermes:memory-tool")
             if action == "add" and content:
                 self._write_or_skip(content, scope=scope, kind=kind, importance=0.7, source="hermes:memory-tool",
                                     meta={**self._origin_meta(), "origin": _prov.ASSISTANT_TOOL,
                                           "trust": "assistant"})
             elif action == "replace" and content:
-                old = self._store.find(prev, scope=scope) if prev else None
                 if old:
                     self._store.update(old.id, content, source="hermes:memory-tool",
                                        meta={"origin": _prov.ASSISTANT_TOOL, "trust": _prov.trust_of(_prov.ASSISTANT_TOOL),
@@ -1077,10 +1083,8 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
                     self._store.remember(content, scope=scope, kind=kind, importance=0.7, source="hermes:memory-tool",
                                          meta={**self._origin_meta(), "origin": _prov.ASSISTANT_TOOL,
                                                "trust": "assistant"})
-            elif action == "remove":
-                old = self._store.find(prev or content, scope=scope) if (prev or content) else None
-                if old:
-                    self._store.forget(old.id)
+            elif action == "remove" and old:
+                self._store.forget(old.id)
         except Exception as exc:
             log.debug("teresis on_memory_write failed: %s", exc)
 
