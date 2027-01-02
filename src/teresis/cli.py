@@ -904,12 +904,15 @@ def build_parser() -> argparse.ArgumentParser:
 
     studio_cli.add_parser(sub, common)
 
-    st = sub.add_parser("setup", help="pin supported desktop MCP launchers to this store", parents=[common])
+    st = sub.add_parser("setup", help="discover agents and connect them to Teresis", parents=[common])
     st.add_argument("--home", default=None, help="home directory to configure (default ~)")
-    st.add_argument("--only", default=None, help="comma-separated client ids")
-    st.add_argument("--hermes-profile", default=None,
+    st.add_argument("--only", help="comma-separated ids: claude-code, codex, cursor, gemini, hermes")
+    action = st.add_mutually_exclusive_group()
+    action.add_argument("--list", action="store_true", help="show supported agents and config paths without writing")
+    action.add_argument("--remove", action="store_true", help="disconnect default MCP entries selected by --only")
+    action.add_argument("--hermes-profile", default=None,
                     help="also activate Teresis for this Hermes profile (e.g. default)")
-    st.add_argument("--dry-run", action="store_true")
+    st.add_argument("--dry-run", action="store_true", help="preview edits without writing files")
 
     studio_cli.add_doctor_parser(sub, common)
 
@@ -1075,15 +1078,43 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "setup":
         from .doctor import setup
 
-        rows = setup(None if not args.home else Path(args.home), db=args.db,
-                     only=(args.only.split(",") if args.only else None), dry_run=args.dry_run,
-                     hermes_profile=args.hermes_profile)
+        if args.home is not None and not args.home.strip():
+            p.error("--home must be a non-empty path")
+        if args.hermes_profile is not None and (args.home is not None or not args.hermes_profile.strip()):
+            p.error("--hermes-profile needs a profile name and uses the Hermes CLI home. Omit --home")
+        try:
+            rows = setup(None if not args.home else Path(args.home).expanduser(), db=args.db,
+                         only=args.only.split(",") if args.only is not None else None, dry_run=args.dry_run,
+                         hermes_profile=args.hermes_profile, remove=args.remove, list_only=args.list)
+        except (OSError, ValueError, RuntimeError) as exc:
+            p.error(str(exc))
+        if args.dry_run:
+            for row in rows:
+                if row["status"] == "configured":
+                    row["status"] = "preview"
         if args.json:
             print(json.dumps(rows, indent=2))
         else:
             for r in rows:
-                print(f"{r['status']:12} {r['name']:14} {r['detail']}")
-        return 1 if any(r["status"] in {"failed", "partial"} for r in rows) else 0
+                detail = r["detail"]
+                for prefix in ("configured ", "failed: ", "removed ", "already "):
+                    detail = detail.removeprefix(prefix)
+                print(f"{r['status']:12} {r['client']:12} {detail}")
+            if args.list:
+                print("\nPreview a connection with teresis setup --only <id> --dry-run")
+            ready = [r for r in rows if "db" in r and r["status"] in {"configured", "already", "preview"}]
+            if ready and not args.remove:
+                print(f"\nSQLite file: {ready[0]['db']}")
+                if not args.dry_run:
+                    command = ["teresis", "doctor", "--only", ",".join(r["client"] for r in ready),
+                               "--proof", "--db", ready[0]["db"]]
+                    if args.home:
+                        command.extend(["--home", args.home])
+                    print("Check with", shlex.join(command))
+                    print("Restart the selected agents to load the saved tools.")
+        failed = any(r["status"] in {"failed", "partial"} or
+                     (args.only is not None and r["status"] == "skipped") for r in rows)
+        return 1 if failed or all(r["status"] == "skipped" for r in rows) else 0
 
     if args.cmd == "backup":
         return _backup(args)

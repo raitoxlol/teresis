@@ -6,7 +6,7 @@
 
 <p align="center">
   <b>Local memory for Hermes Agent.</b><br>
-  Also works with Claude Code, Codex, Cursor and other MCP clients.
+  Also works with Claude Code, Codex, Cursor, Gemini CLI and other MCP clients.
 </p>
 
 <p align="center">
@@ -17,10 +17,12 @@
   <a href="https://www.raitox.tech/teresis"><img alt="Website" src="https://img.shields.io/badge/site-raitox.tech%2Fteresis-d9af5b"></a>
 </p>
 
-[Teresis](https://www.raitox.tech/teresis) is a free, open-source memory provider for Hermes Agent
-and an MCP server for coding assistants. By default, it saves facts in **one SQLite file on your machine**.
-Give a changing fact a key and Teresis recalls the latest value while keeping its history.
-No API key, cloud account or model download is required. Saving a memory never calls an LLM.
+[Teresis](https://www.raitox.tech/teresis) lets an agent pick up a decision in a new session.
+Tell it that Atlas uses port 4141. When the port changes to 6600, save the new value under
+the same key. The next session gets **6600**, and you can still ask what changed.
+
+Teresis is free and open source. Its SQLite store runs on your machine without an API key,
+cloud account or model download. Hermes has a native provider. Other agents use MCP.
 
 [Quickstart](#quickstart) · [Python](#python) · [Try the demo](#try-the-demo) · [How it works](#how-it-works) · [Memory Studio](#see-what-your-agents-remember) ·
 [Benchmarks](#benchmarks) · [Guide](docs/guide.md) · [Compare](https://www.raitox.tech/teresis/compare)
@@ -40,30 +42,48 @@ For an isolated CLI install, use `uv tool install teresis` and make sure the uv 
 See [GitHub releases](https://github.com/raitoxlol/teresis/releases) for release notes.
 Homebrew and the Hermes catalog ship independently.
 
-**Hermes Agent** can recall relevant facts before it replies. For private facts without SQLite, follow the [native setup](docs/agent-engine.md#use-one-journal-in-hermes-and-studio). On a fresh CLI install, the SQLite setup below copies
-existing `MEMORY.md` and `USER.md` notes into Teresis and saves subsequent turns locally. The originals
-stay in place. Add `--no-capture-turns` to skip recording conversations in Teresis.
+### Connect Hermes Agent
+
+Hermes can recall relevant facts before it replies. On first activation the CLI copies
+`MEMORY.md` and `USER.md` into the profile's SQLite database and saves subsequent turns locally.
+Add `--no-import-existing --no-capture-turns` to skip both. Preview with `--dry-run`.
 
 ```bash
 teresis hermes install --activate --profile default
 hermes --profile default memory status   # look for "Provider: teresis"
 ```
 
-Start a new Hermes session. [See the profile settings](docs/guide.md#hermes-agent).
+Start a new Hermes session. [Profile settings](docs/guide.md#hermes-agent) ·
+[Private native journal](docs/agent-engine.md#use-one-journal-in-hermes-and-studio)
 
-**Claude Code, Codex and Cursor** can share one local file through MCP. Run setup for the
-installed clients and restart them. The proof checks the saved launchers and reports how long
-it takes to save and recall a test fact. The probe rolls back without
-leaving a memory or a deletion record.
+### Connect a coding agent
+
+Choose `claude-code`, `codex`, `cursor` or `gemini`. To share a file, use a comma-separated
+list such as `codex,gemini`. If your installed release lacks `setup --list`, install this
+checkout with `python -m pip install .` in a virtual environment to try these commands.
 
 ```bash
-teresis setup --only claude-code,codex,cursor
-teresis doctor --proof
+teresis setup --list
+teresis setup --only codex --dry-run
+teresis setup --only codex
+teresis doctor --only codex --proof
 ```
 
-Hermes uses its own file by default. To share with MCP clients, give both setup and first
-activation the same absolute `--db` path. Only facts in scopes both clients read are shared.
-[Check the result across two clients](https://www.raitox.tech/teresis/claude-code-codex-shared-memory).
+Look for `ok` beside `client:codex`, `live_proof` and `mcp_proof`. Doctor checks the saved
+settings, rolls back a test in your SQLite file and verifies save and recall across two
+Teresis servers in a temporary directory. Restart the agent to load the tools.
+[Check a connection or undo setup](docs/guide.md#wire-every-agent-at-once-teresis-setup--teresis-doctor).
+
+### Check your first memory
+
+1. Ask your agent “Use `memory_remember` to save ‘Atlas uses port 4141’ with key
+   `demo.atlas.port`. Show me the memory ID.”
+2. In a new session ask “Use `memory_recall` for ‘Atlas port’. Show me the fact and its ID.”
+3. Check for **4141** and the same ID. Try saving **6600** with the same key and repeat the lookup.
+
+This example saves real records. Use a test key of your own if that one already exists.
+Hermes uses its own file by default. To share with MCP clients, use the same absolute
+`--db` path at setup and first activation, and [choose a shared scope](docs/guide.md#can-hermes-claude-code-and-codex-use-the-same-database).
 
 **Try the CLI with [uv](https://docs.astral.sh/uv/)** without a permanent install.
 
@@ -228,7 +248,7 @@ and the [fair multi-provider run](docs/benchmarks.md#fair-multi-provider-benchma
 | Interface | Start here |
 | --- | --- |
 | Hermes Agent | [`teresis hermes install`](docs/guide.md#hermes-agent), profiles, storage and [what prefetch injects](docs/guide.md#prefetch-what-gets-injected) |
-| MCP (Claude Code, Codex, Cursor, OMP, …) | [`teresis serve`](docs/guide.md#mcp-claude-code-codex-cursor-omp-) or `teresis setup` |
+| MCP (Claude Code, Codex, Cursor, Gemini CLI, OMP, …) | [`teresis serve`](docs/guide.md#mcp-claude-code-codex-cursor-omp-) or `teresis setup` |
 | HTTP | [`teresis http`](docs/guide.md#http-anything-else) |
 | Python | [`from teresis import MemoryStore`](docs/guide.md#python) |
 | CLI | [`teresis remember / recall / context / history`](docs/guide.md#using-teresis) |

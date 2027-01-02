@@ -272,7 +272,7 @@ class DoctorTests(unittest.TestCase):
     def test_client_detection(self):
         with tempfile.TemporaryDirectory() as d:
             ids = {c.id for c in clients(Path(d))}
-            self.assertEqual(ids, {"claude-code", "cursor", "codex", "hermes"})
+            self.assertEqual(ids, {"claude-code", "cursor", "codex", "gemini", "hermes"})
 
 
 class JournalDoctorTests(unittest.TestCase):

@@ -409,11 +409,13 @@ class SetupAndDoctorKeepRestrictions(LauncherFixture):
         self.assertEqual(self.D.setup(self.home, db=self.db, only=["claude-code"])[0]["status"], "failed")
         self.assertEqual(self.claude.read_bytes(), before)
 
-    def test_unnamed_launcher_keeps_the_legacy_rewrite(self):
-        self.write(self.claude, ["serve", "--scope", "project/kestrel"])
+    def test_unnamed_launcher_keeps_its_default_scope_when_pinned(self):
+        prefix = self.D.server_command(self.db)[1][:-5]
+        self.write(self.claude, [*prefix, "serve", "--scope", "project/kestrel"])
         row = self.D.setup(self.home, db=self.db, only=["claude-code"])[0]
         self.assertEqual(row["status"], "configured")
-        self.assertEqual(self.saved(self.claude), self.D._mcp_entry(self.db))
+        self.assertEqual(self.saved(self.claude)["args"][-4:], ["--scope", "project/kestrel", "--db", str(self.db)])
+        self.assertIn("7311", self.serve_recall(self.saved(self.claude), "kestrel deploys port"))
         self.assertIn("payroll", self.serve_recall(self.saved(self.claude), "payroll", scope="project/orchard"))
         self.assertTrue(self.check("claude-code")["ok"])
 

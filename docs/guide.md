@@ -283,31 +283,92 @@ In Python, `store.history(ID, window=20)` limits each side of the path.
 
 ## Wire every agent at once: `teresis setup` + `teresis doctor`
 
+Start with one client. `--list` shows the paths Teresis would use without opening a
+database or editing settings. A detected client has a settings file, a known directory
+or an executable on PATH. Run from the Teresis installation you intend to keep.
+
+```bash
+teresis setup --list
+teresis setup --only gemini --dry-run
+teresis setup --only gemini
+teresis doctor --only gemini --proof
+```
+
+Restart the client and check its view of the server.
+
+| Client | ID | Default user settings | Check in the client |
+| --- | --- | --- | --- |
+| [Claude Code](https://code.claude.com/docs/en/mcp) | `claude-code` | `~/.claude.json` | `claude mcp get teresis` |
+| [Codex](https://developers.openai.com/codex/mcp/) | `codex` | `~/.codex/config.toml` | `codex mcp get teresis` |
+| [Cursor](https://cursor.com/docs/context/mcp) | `cursor` | `~/.cursor/mcp.json` | Look for Teresis in MCP settings |
+| [Gemini CLI](https://geminicli.com/docs/tools/mcp-server/) | `gemini` | `~/.gemini/settings.json` | `gemini mcp list` |
+| [Hermes Agent](#hermes-agent) | `hermes` | `~/.hermes` | `hermes --profile default memory status` |
+
+The commands respect `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `GEMINI_CLI_HOME` and `HERMES_HOME`.
+`--home DIR` looks for all those settings under DIR instead. It changes where Teresis looks
+for clients. Use `--db` separately to select a database. Hermes activation uses the Hermes
+CLI's profile resolution and cannot be combined with `--home`.
+
+If Gemini reports **Disabled**, check its [folder trust](https://geminicli.com/docs/cli/trusted-folders/)
+and `mcp.allowed` or `mcp.excluded` in its [settings](https://geminicli.com/docs/reference/configuration/).
+Setup leaves those policies alone. A project may also override user settings. Teresis
+doesn't change project files or start an agent.
+
+To share SQLite memory, select the clients you have installed with the same list each time.
+
 ```bash
 teresis setup --only claude-code,codex,cursor --dry-run
 teresis setup --only claude-code,codex,cursor
-teresis doctor --proof
+teresis doctor --only claude-code,codex,cursor --proof
 ```
 
 Use the same `--db /absolute/path/memory.db` with both commands to select a custom store.
 Without it, setup resolves the current DB default once, so a desktop client launched with a
-different environment does not silently open a different file. Setup updates only the Teresis
-server entry. Updating and checking an existing Codex TOML config requires Python 3.11+ or
-optional `tomli` on Python 3.10.
+different environment does not silently open a different file. For a native journal, use
+the [journal guide](agent-engine.md) or choose a separate SQLite file for MCP.
+
+### Repeat or undo setup
+
+Repeat setup to check for an existing connection. Matching settings stay unchanged.
+Setup can pin a simple `teresis serve` command while keeping its scopes and named client.
+It refuses a conflicting database, custom wrapper, disabled entry or unrecognized options.
+Review those by hand. Setup edits only the Teresis entry, though JSON formatting may change.
+Close clients that write settings during setup. Use strict JSON without duplicate keys.
+Checking, updating or removing existing Codex TOML requires Python 3.11+ or optional
+`tomli` on Python 3.10.
+
+```bash
+teresis setup --remove --only gemini --dry-run
+teresis setup --remove --only gemini
+```
+
+Use the same installation and database. Removal requires an explicit selection and
+an exact match for the default MCP entry. It leaves other servers, configuration files
+and the memory database in place. For a custom entry, edit that server in the client.
+To switch a Hermes profile back, use `hermes --profile default memory setup`.
 
 Without `--only`, setup also checks for Hermes. If it finds Hermes, it installs the provider
 files and reports partial. Use the [activation command](#hermes-agent) to switch a profile. An occupied `plugins/teresis` is left unchanged, not verified, repaired, or
 upgraded; if `plugins/` is symlinked, no new slot is installed. To refresh or repair a known
 CLI-made copy (not a native install or linked checkout), use
 `teresis hermes install --home /path/to/profile`; use Hermes native management for other installs.
-Use the explicit profile command below to select Teresis and pin the same absolute database. Setup
-exits nonzero if any selected client failed or is partial. Use `--only claude-code,cursor,codex`
-for desktop MCP wiring alone.
+Setup reports each client separately. It exits nonzero on failure, a partial install,
+an explicitly requested client it cannot detect, or no detections. If one client fails,
+successful edits in other files stand. An invalid ID stops the whole command before edits.
 
-`doctor` writes and recalls a temporary fact. The probe rolls back the transaction,
-leaving no fact or deletion record. The v0.6.5 CLI removes the test fact with a hard delete.
-Add `--proof` to see the write and recall times.
-The command also checks the graph, the optional embedder and the saved desktop launcher.
+### Read the proof
+
+On SQLite, `doctor` opens or creates the requested database and rolls back a test write
+and recall, leaving no fact or deletion record. It checks the graph and saved launchers.
+Add `--embed` to contact a configured embedder. With `--proof`, look for these checks.
+
+- `live_proof` reports write and recall times in that SQLite file.
+- `mcp_proof` starts two local Teresis processes against a temporary SQLite file. One
+  saves a fact and the next must return its ID and text. This checks the installed server.
+  It never executes a command from client settings. A Hermes-only check skips this step.
+- `client:<id>` checks the selected settings. Use the client commands above to check
+  the running connection. Omit `--only` to inspect all detected clients.
+
 For Hermes it reads `$HERMES_HOME` (or `~/.hermes`) and
 each profile under it: a profile that selects Teresis passes when its plugin files are not older
 than the CLI and its database opens at a supported schema, and a stale copy fails with the
@@ -324,6 +385,12 @@ Use Codex to change the port to 6600 with the same key and scope. Check in Curso
 key and the `global` scope to see both versions, or supply a record ID.
 Use `memory_forget` with the current ID and confirm the test fact leaves normal recall.
 
+The walkthrough adapts two onboarding ideas. [Mem0's quickstart](https://docs.mem0.ai/platform/quickstart)
+checks a write with a search. Here a second process must find the same ID after the first exits.
+[Supermemory's MCP guide](https://supermemory.ai/docs/supermemory-mcp/mcp) emphasizes
+checking access and the active space. Here the checks show the local database and any
+named client restriction before you test in a new session.
+
 ### Can Hermes, Claude Code and Codex use the same database?
 
 Yes. For a fresh setup on one machine, choose one absolute path. The example assumes
@@ -333,10 +400,10 @@ you also add `--no-import-existing`.
 
 ```bash
 db="$HOME/.local/share/teresis/memory.db"
-teresis setup --only claude-code,codex,cursor --db "$db"
+teresis setup --only claude-code,codex --db "$db"
 teresis hermes install --activate --profile default --db "$db" --no-capture-turns
 hermes --profile default memory status
-teresis doctor --proof --db "$db"
+teresis doctor --only claude-code,codex,hermes --proof --db "$db"
 ```
 
 Restart the clients and open a new Hermes session. A disposable fact saved by an MCP client in
@@ -441,7 +508,8 @@ Add `--no-capture-turns` to keep that off or to turn it off on an existing insta
 Use `--capture-turns` to turn it on. Omitting both flags preserves an existing setting.
 This controls future Teresis captures. It leaves older records and Hermes’s own session history alone.
 
-Run `teresis doctor --proof` and check the Hermes row for the selected provider, capture
+Run `teresis doctor --only hermes --proof --db /absolute/path/to/memory.db` with the
+SQLite path printed by activation. Check the Hermes row for the selected provider, capture
 setting and file path. To inspect the imported entries in that database, run
 `teresis ui --db /absolute/path/to/memory.db` and select the relevant profile scopes.
 
