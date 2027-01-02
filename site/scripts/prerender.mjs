@@ -46,7 +46,7 @@ const homeDescription = template.match(/<meta name="description" content="([^"]+
 if (!homeTitle || !homeDescription) throw new Error('Missing home page title or description');
 const pageUrls = new Set([HOME_URL]);
 const BENCHMARKS_URL = `${SITE}/benchmarks`;
-const BENCHMARKS_MODIFIED = '2026-12-27';
+const BENCHMARKS_MODIFIED = '2027-01-02';
 const stripTicks = (text) => text.replace(/`/g, '');
 const FEATURES = [
   'Local SQLite FTS5 search with no model or API key',

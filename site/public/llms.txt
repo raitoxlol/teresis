@@ -6,8 +6,8 @@
 
 - [Teresis overview and installation](https://www.raitox.tech/teresis) shows the Hermes Agent setup on macOS and Linux.
 - [Full text reference](https://www.raitox.tech/teresis/llms-full.txt) covers setup, scope rules, MCP tools, costs and tests.
-- [Teresis 0.9.0 on PyPI](https://pypi.org/project/teresis/0.9.0/) (2026-12-27): run `pip install teresis` in a Python virtual environment. See the [GitHub release](https://github.com/raitoxlol/teresis/releases/tag/v0.9.0).
-- [Private journals for Hermes and Studio](https://github.com/raitoxlol/teresis/blob/v0.9.0/docs/agent-engine.md#use-one-journal-in-hermes-and-studio) let a profile share facts and corrections without SQLite. Existing SQLite profiles stay in place. Keep SQLite for automatic conversation capture and shared scopes.
+- [Teresis 0.9.1 on PyPI](https://pypi.org/project/teresis/0.9.1/) (2027-01-02): run `pip install teresis` in a Python virtual environment. See the [GitHub release](https://github.com/raitoxlol/teresis/releases/tag/v0.9.1).
+- [Private journals for Hermes and Studio](https://github.com/raitoxlol/teresis/blob/v0.9.1/docs/agent-engine.md#use-one-journal-in-hermes-and-studio) let a profile share facts and corrections without SQLite. Existing SQLite profiles stay in place. Keep SQLite for automatic conversation capture and shared scopes.
 - [Hermes marketplace](https://hermesagent.com/marketplace/teresis) lists the community plugin at its own reviewed version.
 - [Teresis on GitHub](https://github.com/raitoxlol/teresis) has the source, license and quickstart.
 

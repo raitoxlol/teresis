@@ -1,4 +1,4 @@
-# Teresis 0.9.0 Tester Guide
+# Teresis 0.9.1 Tester Guide
 
 These checks cover local SQLite memory for AI agents. To test the optional C++ journal in Hermes and Studio, see [Use one journal in Hermes and Studio](agent-engine.md#use-one-journal-in-hermes-and-studio). Upgrading leaves existing profiles in place.
 
