@@ -527,6 +527,41 @@ class ClaudeProjectLaunchers(LauncherFixture):
         self.assertFalse(c["ok"])
         self.assertIn(f"--db {self.db}", c["detail"])
 
+    def test_project_database_override_blocks_setup_and_false_healthy_result(self):
+        other = self.home / "private notes.db"
+        shared = self.D._mcp_entry(self.db)
+        for local in (self.local(self.D._mcp_entry(other)["args"]),
+                      self.local(["serve"], env={"TERESIS_DB": str(other)})):
+            for top in (None, shared):
+                with self.subTest(local=local, existing=bool(top)):
+                    before = self.config(top=top, **{"/work/atlas": local})
+                    for preview in (True, False):
+                        row = self.D.setup(self.home, db=self.db, only=["claude-code"], dry_run=preview)[0]
+                        self.assertEqual(row["status"], "failed", row)
+                        self.assertIn("/work/atlas", row["detail"])
+                        self.assertIn(str(other), row["detail"])
+                    check = self.check("claude-code")
+                    self.assertFalse(check["ok"], check)
+                    self.assertIn("/work/atlas", check["detail"])
+                    self.assertIn(f"--db {self.db}", check["detail"])
+                    self.assertEqual(self.claude.read_bytes(), before)
+                    self.assertFalse(other.exists())
+
+        # An explicit DB wins over a stale environment value when the owner fixes the entry.
+        self.config(**{"/work/atlas": self.local(shared["args"], env={"TERESIS_DB": str(other)})})
+        self.assertEqual(self.setup_claude()["status"], "configured")
+        self.assertEqual(self.setup_claude()["status"], "already")
+        self.assertTrue(self.check("claude-code")["ok"])
+
+    def test_unverifiable_local_database_does_not_approve_user_settings(self):
+        for entry in ({"args": 42}, self.local(["serve"], env={"TERESIS_DB": "relative.db"}),
+                      self.local(["serve"], env={"TERESIS_DB": 42})):
+            with self.subTest(entry=entry):
+                before = self.config(top=self.D._mcp_entry(self.db), **{"/work/atlas": entry})
+                self.assertEqual(self.setup_claude()["status"], "failed")
+                self.assertFalse(self.check("claude-code")["ok"])
+                self.assertEqual(self.claude.read_bytes(), before)
+
     def test_unnamed_projects_keep_the_legacy_setup(self):
         unnamed = self.D._mcp_entry(self.db)
         self.config(**{"/work/alpha": self.local(unnamed["args"]), "/work/beta": None})

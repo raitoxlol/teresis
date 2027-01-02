@@ -327,6 +327,12 @@ Without it, setup resolves the current DB default once, so a desktop client laun
 different environment does not silently open a different file. For a native journal, use
 the [journal guide](agent-engine.md) or choose a separate SQLite file for MCP.
 
+Claude Code gives a local server added with `claude mcp add` priority over user settings.
+If setup or doctor flags a different database, run `claude mcp get teresis` in the
+reported project. To share the selected file, update that local entry's `--db` while
+keeping its client and scopes. Repeat setup and doctor. Changing the connection leaves
+existing memories in their original files.
+
 ### Repeat or undo setup
 
 Repeat setup to check for an existing connection. Matching settings stay unchanged.
