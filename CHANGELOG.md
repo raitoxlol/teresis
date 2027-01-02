@@ -2,7 +2,25 @@
 
 ## Unreleased (0.9.1)
 
+### Before deleting memories on 0.9.0
+
+**Avoid confirming a deletion by description.** With only “Atlas production database port 6600” saved, asking MCP `memory_forget` to delete “Atlas production database port 4400” with `confirm=true` can erase the 6600 record. A matching revision alone does not catch the wrong number. The default hard delete also removes earlier versions.
+
+Preview with `query` and no confirmation. Check the full text and scope. If the intended record is missing, stop. Otherwise call `memory_forget` with only its `id` and `expected_revision` from the preview. If the revision has changed, review the record again.
+
+### Fixed
+
+- A confirmed MCP deletion now leaves the record in place when a requested number contradicts the match. It also checks for conflicting directions, negation and reversed roles. The reply lists candidates for review. Upgrading cannot restore previously deleted records.
+- Teresis keeps instructions such as “before deployment” and “after deployment” separate. Corrections remain reachable by key after reopening a project.
+- Hermes edits and removals target the mirrored memory when a transcript repeats its text. A numeric message reference that triggers payment card redaction can still resolve against the original message.
+- Edited Unicode tags match after restart. Search finds both literal and normalized spellings such as `ＡＰＩ` and `API`.
+
+### Setup and native journals
+
+- [Connect a coding agent](docs/guide.md#wire-every-agent-at-once-teresis-setup--teresis-doctor) with `teresis setup --list`, preview changes with `--dry-run` and check recall across two servers with `teresis doctor --proof`. Setup now supports Gemini CLI. Disconnect a default launcher with `teresis setup --remove --only gemini`. The SQLite file stays in place.
 - Hermes setup and diagnostics now use the process environment without opening profile secrets. For shared stores, give the CLI the same TERESIS_DB as Hermes or configure an absolute path in Hermes.
+- [Standalone C++](docs/agent-engine.md) can read a private journal directly with `teresis-agent recall --db project.agent "atlas/check-in"`. Existing SQLite workspaces need no migration.
+- [Blood](experiments/blood/SESSION_BENCHMARKS.md) remains a separate experiment. It built large indexes faster in the paired tests. C++ remains the default and was faster for short indexed sessions. Blood does not support terminal recall.
 
 ## [v0.9.0](https://github.com/raitoxlol/teresis/releases/tag/v0.9.0) (2026-12-27)
 
